@@ -31,3 +31,14 @@ jobs:
       # aviso o se justifica un `#[allow(...)]` con motivo.
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
+
+  # RustSec sobre el Cargo.lock versionado: un advisory con parche disponible
+  # tumba el push igual que un test rojo.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: rustsec/audit-check@v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
