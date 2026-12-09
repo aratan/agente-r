@@ -53,10 +53,15 @@ pub enum Kind {
     LlamaCpp,
 }
 
+/// Clave de API por defecto del endpoint (llama.cpp `--api-key`).
+pub const DEFAULT_TOKEN_KEY: &str = "123456";
+
 #[derive(Debug, Clone)]
 pub struct Backend {
     pub kind: Kind,
     pub url: String,
+    /// Clave enviada como `Authorization: Bearer`; vacía = sin cabecera.
+    pub token_key: String,
 }
 
 impl Backend {
@@ -64,6 +69,7 @@ impl Backend {
         Self {
             kind: Kind::Ollama,
             url: url.into().trim_end_matches('/').to_string(),
+            token_key: DEFAULT_TOKEN_KEY.to_string(),
         }
     }
 
@@ -71,13 +77,24 @@ impl Backend {
         Self {
             kind: Kind::LlamaCpp,
             url: url.into().trim_end_matches('/').to_string(),
+            token_key: DEFAULT_TOKEN_KEY.to_string(),
         }
+    }
+
+    /// Fija la clave del endpoint (`--token-key` / `AGENT_TOKEN_KEY`).
+    pub fn with_token_key(mut self, key: impl Into<String>) -> Self {
+        self.token_key = key.into().trim().to_string();
+        self
     }
 
     pub fn provider(&self, model: &str) -> Box<dyn LlmProvider> {
         match self.kind {
-            Kind::Ollama => Box::new(Ollama::new(self.url.clone(), model)),
-            Kind::LlamaCpp => Box::new(LlamaCpp::new(self.url.clone(), model)),
+            Kind::Ollama => Box::new(Ollama::new(self.url.clone(), model, self.token_key.clone())),
+            Kind::LlamaCpp => Box::new(LlamaCpp::new(
+                self.url.clone(),
+                model,
+                self.token_key.clone(),
+            )),
         }
     }
 
@@ -101,7 +118,7 @@ impl Embedder {
     /// Devuelve un embedder solo si el servidor tiene un modelo de embeddings.
     pub fn probe(base: &str, preferred: &str) -> Option<Self> {
         let base = base.trim_end_matches('/');
-        let tags = get_json(&http_agent(), &format!("{base}/api/tags"))?;
+        let tags = get_json(&http_agent(), &format!("{base}/api/tags"), None)?;
         let names: Vec<String> = tags["models"]
             .as_array()?
             .iter()
@@ -129,7 +146,7 @@ impl Embedder {
 
     pub fn embed(&self, text: &str) -> Result<Vec<f32>> {
         let body = json!({"model": self.model, "input": text});
-        let value = post_json(&self.http, &format!("{}/api/embed", self.base), &body)?;
+        let value = post_json(&self.http, &format!("{}/api/embed", self.base), &body, None)?;
         let vector: Vec<f32> = value["embeddings"]
             .as_array()
             .and_then(|e| e.first())
@@ -157,9 +174,13 @@ fn http_agent() -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
-fn post_json(agent: &ureq::Agent, url: &str, body: &Value) -> Result<Value> {
-    let mut res = agent
-        .post(url)
+fn post_json(
+    agent: &ureq::Agent,
+    url: &str,
+    body: &Value,
+    token_key: Option<&str>,
+) -> Result<Value> {
+    let mut res = authorized(agent.post(url), token_key)
         .send_json(body)
         .with_context(|| format!("no se pudo conectar con {url}"))?;
     let status = res.status().as_u16();
@@ -178,10 +199,21 @@ fn post_json(agent: &ureq::Agent, url: &str, body: &Value) -> Result<Value> {
     })
 }
 
-fn get_json(agent: &ureq::Agent, url: &str) -> Option<Value> {
-    let mut res = agent.get(url).call().ok()?;
+fn get_json(agent: &ureq::Agent, url: &str, token_key: Option<&str>) -> Option<Value> {
+    let mut res = authorized(agent.get(url), token_key).call().ok()?;
     let text = res.body_mut().read_to_string().ok()?;
     serde_json::from_str(&text).ok()
+}
+
+/// Añade `Authorization: Bearer <clave>` si hay clave configurada.
+fn authorized<B>(
+    builder: ureq::RequestBuilder<B>,
+    token_key: Option<&str>,
+) -> ureq::RequestBuilder<B> {
+    match token_key.map(str::trim).filter(|key| !key.is_empty()) {
+        Some(key) => builder.header("Authorization", format!("Bearer {key}")),
+        None => builder,
+    }
 }
 
 fn wrap_tools(tools: &[Value]) -> Value {
@@ -213,14 +245,20 @@ fn head(text: &str, max: usize) -> String {
 pub struct Ollama {
     base: String,
     model: String,
+    token_key: String,
     http: ureq::Agent,
 }
 
 impl Ollama {
-    pub fn new(base: impl Into<String>, model: impl Into<String>) -> Self {
+    pub fn new(
+        base: impl Into<String>,
+        model: impl Into<String>,
+        token_key: impl Into<String>,
+    ) -> Self {
         Self {
             base: base.into().trim_end_matches('/').to_string(),
             model: model.into(),
+            token_key: token_key.into(),
             http: http_agent(),
         }
     }
@@ -256,7 +294,12 @@ impl LlmProvider for Ollama {
         if !tools.is_empty() {
             body["tools"] = wrap_tools(tools);
         }
-        let v = post_json(&self.http, &format!("{}/api/chat", self.base), &body)?;
+        let v = post_json(
+            &self.http,
+            &format!("{}/api/chat", self.base),
+            &body,
+            Some(&self.token_key),
+        )?;
         let message = &v["message"];
         Ok(Turn {
             text: message["content"].as_str().unwrap_or_default().to_string(),
@@ -272,14 +315,20 @@ impl LlmProvider for Ollama {
 pub struct LlamaCpp {
     base: String,
     model: String,
+    token_key: String,
     http: ureq::Agent,
 }
 
 impl LlamaCpp {
-    pub fn new(base: impl Into<String>, model: impl Into<String>) -> Self {
+    pub fn new(
+        base: impl Into<String>,
+        model: impl Into<String>,
+        token_key: impl Into<String>,
+    ) -> Self {
         Self {
             base: base.into().trim_end_matches('/').to_string(),
             model: model.into(),
+            token_key: token_key.into(),
             http: http_agent(),
         }
     }
@@ -321,7 +370,7 @@ impl LlmProvider for LlamaCpp {
             body["tools"] = wrap_tools(tools);
         }
         let url = format!("{}/v1/chat/completions", self.base);
-        let v = post_json(&self.http, &url, &body)?;
+        let v = post_json(&self.http, &url, &body, Some(&self.token_key))?;
         if let Some(err) = v["error"]["message"].as_str() {
             bail!("llama.cpp: {}", head(err, 400));
         }
@@ -358,6 +407,15 @@ fn parse_calls(list: &Value, fallback_id: impl Fn(usize) -> String) -> Vec<ToolC
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_clave_del_endpoint_es_123456_por_defecto() {
+        let backend = Backend::llamacpp("http://127.0.0.1:8083/");
+        assert_eq!(backend.token_key, DEFAULT_TOKEN_KEY);
+        assert_eq!(backend.token_key, "123456");
+        let backend = backend.with_token_key("  secreta  ");
+        assert_eq!(backend.token_key, "secreta");
+    }
 
     #[test]
     fn argumentos_string_y_objeto_se_normalizan() {

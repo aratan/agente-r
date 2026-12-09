@@ -23,6 +23,9 @@ pub struct Model {
     pub params_b: f64,
     pub size_gb: f64,
     pub family: String,
+    /// Si el router dice si está cargado en memoria (llama-swap). `None` cuando
+    /// el backend no lo cuenta (Ollama, llama-server suelto).
+    pub loaded: Option<bool>,
 }
 
 impl Model {
@@ -93,14 +96,28 @@ impl Role {
     }
 }
 
-pub fn list_ollama(url: &str) -> Vec<Model> {
-    let Some(value) = get_json(&format!("{}/api/tags", url.trim_end_matches('/'))) else {
-        return Vec::new();
-    };
+/// Catálogo de Ollama. `Err` = el endpoint no respondió (no es lo mismo que
+/// «responde y no tiene modelos»).
+/// Fallo al sondear el catálogo. `unauthorized` separa «la clave es mala»
+/// (el servidor está vivo y respondió 401/403) de «el endpoint no responde».
+#[derive(Debug, Clone)]
+pub struct ProbeError {
+    pub message: String,
+    pub unauthorized: bool,
+}
+
+impl std::fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+pub fn probe_ollama(url: &str) -> Result<Vec<Model>, ProbeError> {
+    let value = fetch_json(&format!("{}/api/tags", url.trim_end_matches('/')), None)?;
     let Some(items) = value["models"].as_array() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    items
+    Ok(items
         .iter()
         .filter_map(|m| {
             let id = m["name"].as_str()?.to_string();
@@ -116,30 +133,54 @@ pub fn list_ollama(url: &str) -> Vec<Model> {
                 params_b,
                 size_gb,
                 family,
+                loaded: None,
             })
         })
-        .collect()
+        .collect())
 }
 
-pub fn list_llamacpp(url: &str) -> Vec<Model> {
-    let Some(value) = get_json(&format!("{}/v1/models", url.trim_end_matches('/'))) else {
-        return Vec::new();
-    };
+/// Catálogo de llama-swap / llama-server. `Err` = el endpoint no respondió.
+pub fn probe_llamacpp(url: &str, token_key: &str) -> Result<Vec<Model>, ProbeError> {
+    // llama-server / llama-swap exigen `Authorization: Bearer <--api-key>` ya
+    // en el catálogo; sin la cabecera responden 401 y parecía un endpoint caído.
+    let value = fetch_json(
+        &format!("{}/v1/models", url.trim_end_matches('/')),
+        Some(token_key),
+    )?;
     let Some(items) = value["data"].as_array() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    items
+    Ok(items
         .iter()
         .filter_map(|m| {
             let id = m["id"].as_str()?.to_string();
+            // llama-swap publica el estado en `status.value`.
+            let loaded = m["status"]["value"].as_str().map(|state| {
+                let state = state.to_lowercase();
+                state == "loaded" || state == "running"
+            });
             Some(Model {
                 id,
                 params_b: 0.0,
                 size_gb: 0.0,
                 family: "llamacpp".into(),
+                loaded,
             })
         })
-        .collect()
+        .collect())
+}
+
+/// Lista legible del catálogo, marcando lo que el servidor tiene cargado.
+pub fn catalog(models: &[Model]) -> String {
+    models
+        .iter()
+        .map(|m| match m.loaded {
+            Some(true) => format!("{} (cargado)", m.id),
+            Some(false) => m.id.clone(),
+            None => m.id.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// "9.0B" / "268.10M" / "137M" → miles de millones.
@@ -153,6 +194,20 @@ fn parse_params(text: &str) -> Option<f64> {
         (t.as_str(), 1.0)
     };
     number.trim().parse::<f64>().ok().map(|v| v * scale)
+}
+
+/// Resuelve el nombre pedido contra el catálogo del servidor.
+///
+/// llama-swap enruta por nombre exacto (distingue mayúsculas), así que
+/// `-m qwen4-long` falla con "no router for requested model" cuando el router
+/// se llama `Qwen4-long`. Se acepta el nombre sin distinguir mayúsculas y se
+/// devuelve el id canónico del servidor.
+pub fn resolve<'a>(models: &'a [Model], name: &str) -> Option<&'a Model> {
+    let name = name.trim();
+    models
+        .iter()
+        .find(|m| m.id == name)
+        .or_else(|| models.iter().find(|m| m.id.eq_ignore_ascii_case(name)))
 }
 
 /// Elige el mejor modelo instalado para un rol y este hardware.
@@ -257,14 +312,38 @@ pub fn concurrent_slots(model: &Model, specs: &Specs, context_tokens: usize) -> 
     slots.min((specs.cores.max(1) / 2).max(1)).clamp(1, 8)
 }
 
-fn get_json(url: &str) -> Option<serde_json::Value> {
+/// GET con timeout corto que explica **por qué** falló, para distinguir un
+/// servidor caído de un catálogo vacío al arrancar.
+fn fetch_json(url: &str, token_key: Option<&str>) -> Result<serde_json::Value, ProbeError> {
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(5)))
+        .http_status_as_error(false)
         .build();
     let agent = ureq::Agent::new_with_config(agent);
-    let mut res = agent.get(url).call().ok()?;
-    let text = res.body_mut().read_to_string().ok()?;
-    serde_json::from_str(&text).ok()
+    let mut request = agent.get(url);
+    if let Some(key) = token_key.map(str::trim).filter(|key| !key.is_empty()) {
+        request = request.header("Authorization", format!("Bearer {key}"));
+    }
+    let mut res = request.call().map_err(|e| ProbeError {
+        message: format!("no se pudo conectar con {url}: {e}"),
+        unauthorized: false,
+    })?;
+    let status = res.status().as_u16();
+    let text = res.body_mut().read_to_string().map_err(|e| ProbeError {
+        message: format!("respuesta ilegible de {url}: {e}"),
+        unauthorized: false,
+    })?;
+    if !(200..300).contains(&status) {
+        let body: String = text.chars().take(200).collect();
+        return Err(ProbeError {
+            message: format!("{url} respondió HTTP {status}: {body}"),
+            unauthorized: matches!(status, 401 | 403),
+        });
+    }
+    serde_json::from_str(&text).map_err(|e| ProbeError {
+        message: format!("respuesta no-JSON de {url}: {e}"),
+        unauthorized: false,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -381,6 +460,7 @@ mod tests {
             params_b: params,
             size_gb: params * 0.6,
             family: "test".into(),
+            loaded: None,
         }
     }
 
@@ -402,6 +482,25 @@ mod tests {
         assert_eq!(pick(&models, Role::Coder, &s).unwrap(), "qwen2.5-coder:7b");
         assert_eq!(pick(&models, Role::Fast, &s).unwrap(), "gemma3:270m");
         assert_eq!(pick(&models, Role::Planner, &s).unwrap(), "qwen3.5:9b");
+    }
+
+    #[test]
+    fn el_catalogo_marca_lo_cargado() {
+        let mut cargado = model("Qwen4-long", 35.0);
+        cargado.loaded = Some(true);
+        let mut apagado = model("Qwen4-code", 35.0);
+        apagado.loaded = Some(false);
+        let texto = catalog(&[cargado, apagado]);
+        assert_eq!(texto, "Qwen4-long (cargado), Qwen4-code");
+    }
+
+    #[test]
+    fn resuelve_el_nombre_sin_distinguir_mayusculas() {
+        let models = vec![model("Qwen4-long", 35.0), model("Qwen4-code", 35.0)];
+        assert_eq!(resolve(&models, "Qwen4-long").unwrap().id, "Qwen4-long");
+        assert_eq!(resolve(&models, "qwen4-long").unwrap().id, "Qwen4-long");
+        assert_eq!(resolve(&models, " QWEN4-CODE ").unwrap().id, "Qwen4-code");
+        assert!(resolve(&models, "qwen4-chat").is_none());
     }
 
     #[test]
@@ -449,6 +548,65 @@ mod tests {
         // Sin nvidia-smi no hay VRAM libre medible: se cae a la RAM disponible.
         grande.gpu = None;
         assert!(concurrent_slots(&m, &grande, 8 * 1024) >= 1);
+    }
+
+    /// Servidor HTTP de un solo uso: responde fijo y entrega la petición cruda.
+    fn servidor_de_una_vez(respuesta: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut peticion = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !peticion.windows(4).any(|v| v == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                peticion.extend_from_slice(&buf[..n]);
+            }
+            let _ = stream.write_all(respuesta.as_bytes());
+            String::from_utf8_lossy(&peticion).to_string()
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[test]
+    fn la_sonda_de_llamacpp_manda_la_cabecera_authorization() {
+        let cuerpo = r#"{"data":[{"id":"Qwen4-agent","status":{"value":"loaded"}}]}"#;
+        let respuesta = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            cuerpo.len(),
+            cuerpo
+        );
+        // El hilo necesita 'static: se filtra la respuesta de este test.
+        let respuesta: &'static str = Box::leak(respuesta.into_boxed_str());
+        let (url, handle) = servidor_de_una_vez(respuesta);
+        let modelos = probe_llamacpp(&url, "123456").unwrap();
+        let peticion = handle.join().unwrap().to_ascii_lowercase();
+        assert!(
+            peticion.contains("authorization: bearer 123456"),
+            "la sonda no envió la clave: {peticion}"
+        );
+        assert_eq!(modelos.len(), 1);
+        assert_eq!(modelos[0].id, "Qwen4-agent");
+        assert_eq!(modelos[0].loaded, Some(true));
+    }
+
+    #[test]
+    fn un_401_se_marca_como_clave_rechazada() {
+        let (url, handle) = servidor_de_una_vez(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        );
+        let err = probe_llamacpp(&url, "clave-mala").unwrap_err();
+        let _ = handle.join();
+        assert!(
+            err.unauthorized,
+            "un 401 no debe leerse como endpoint caído: {err}"
+        );
+        assert!(err.message.contains("401"), "{err}");
     }
 
     #[test]

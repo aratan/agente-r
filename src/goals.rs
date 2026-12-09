@@ -383,10 +383,11 @@ impl GoalState {
             .inner
             .lock()
             .map_err(|_| anyhow::anyhow!("estado de objetivo bloqueado"))?;
-        let record = disk
-            .active
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("no hay objetivo activo"))?;
+        // Sin objetivo activo no hay diario que llevar: la herramienta se
+        // ejecuta igual (antes esto abortaba cualquier turno con herramientas).
+        let Some(record) = disk.active.as_mut() else {
+            return Ok(None);
+        };
         let Some(cycle) = record.active_cycle else {
             return Ok(None);
         };

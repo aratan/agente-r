@@ -168,7 +168,7 @@ impl Orchestra {
     /// Se recalcula en cada reparto porque la memoria libre cambia mientras el
     /// agente trabaja (navegador, ficheros indexados, otros subagentes).
     pub fn slots_for(&self, model: &str) -> usize {
-        match self.models.iter().find(|m| m.id == model) {
+        match models::resolve(&self.models, model) {
             Some(m) => models::concurrent_slots(m, &self.specs, self.limits.context_tokens),
             // Modelo desconocido (p. ej. llama.cpp sin tamaños): un hueco.
             None => 1,
@@ -380,6 +380,7 @@ mod tests {
                 params_b: 7.0,
                 size_gb: 4.0,
                 family: "test".into(),
+                loaded: None,
             }],
             ws,
             memory,

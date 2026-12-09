@@ -22,6 +22,10 @@ cargo run -- --voice                                 # conversación hablada
 cargo run -- --pull qwen2.5-coder:7b                 # descarga (máx. 3 por proyecto)
 ```
 
+La clave del endpoint de modelos se envía como `Authorization: Bearer`:
+`--token-key <clave>` (por defecto `123456`, la de `llama-server --api-key`) o
+`AGENT_TOKEN_KEY`. Una clave vacía desactiva la cabecera.
+
 ## Comandos del REPL
 
 `/goal <texto>` · `/model <nombre>` · `/models` · `/models` · `/info` · `/memory`

@@ -56,6 +56,7 @@ OPCIONES
   -p, --provider <ollama|llamacpp>   backend (defecto ollama)
   -m, --model <nombre>               modelo de chat (por defecto el mejor para el hardware)
   -w, --workspace <dir>              raíz de ficheros y shell
+      --token-key <clave>            clave de API del endpoint (defecto 123456)
       --max-steps <n>                pasos por turno (defecto 15)
       --max-depth <n>                niveles de subagentes (defecto 3)
       --max-agents <n>               subagentes por sesión (defecto 12)
@@ -66,7 +67,7 @@ OPCIONES
   -h, --help                         esta ayuda
 
 ENTORNO
-  OLLAMA_URL, LLAMACPP_URL, AGENT_EMBED_MODEL, AGENT_BROWSER_PORT,
+  OLLAMA_URL, LLAMACPP_URL, AGENT_TOKEN_KEY, AGENT_EMBED_MODEL, AGENT_BROWSER_PORT,
   AGENT_WEB_MIN_INTERVAL_MS, AGENT_MEMORY_MAX, TELEGRAM_BOT_TOKEN,
   AGENT_PIPER_MODEL, AGENT_WHISPER_MODEL
 
@@ -77,6 +78,7 @@ REPL: /help · /goal <texto> · /goal-resolve <id> <applied|not-applied> <eviden
 struct Config {
     provider: String,
     model: Option<String>,
+    token_key: Option<String>,
     workspace: PathBuf,
     max_steps: usize,
     max_depth: usize,
@@ -100,6 +102,7 @@ impl Default for Config {
         Self {
             provider: "ollama".into(),
             model: None,
+            token_key: None,
             workspace: PathBuf::from("."),
             max_steps: 15,
             max_depth: 3,
@@ -135,6 +138,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             }
             "-p" | "--provider" => cfg.provider = value("--provider")?,
             "-m" | "--model" => cfg.model = Some(value("--model")?),
+            "--token-key" => cfg.token_key = Some(value("--token-key")?),
             "-w" | "--workspace" => cfg.workspace = PathBuf::from(value("--workspace")?),
             "--max-steps" => cfg.max_steps = value("--max-steps")?.parse().unwrap_or(15),
             "--max-depth" => cfg.max_depth = value("--max-depth")?.parse().unwrap_or(3),
@@ -175,26 +179,70 @@ fn run() -> Result<()> {
     let cfg = parse_args(std::env::args().skip(1).collect())?;
 
     let workspace = Workspace::new(&cfg.workspace)?;
+    // La clave del endpoint: `--token-key` manda; si no se pasó, AGENT_TOKEN_KEY.
+    let token_key = cfg
+        .token_key
+        .unwrap_or_else(|| env_or("AGENT_TOKEN_KEY", crate::provider::DEFAULT_TOKEN_KEY));
     let backend = match cfg.provider.to_lowercase().as_str() {
         "ollama" => Backend::ollama(env_or("OLLAMA_URL", "http://127.0.0.1:11434")),
         "llamacpp" | "llama.cpp" | "llama" => {
             Backend::llamacpp(env_or("LLAMACPP_URL", "http://127.0.0.1:8083"))
         }
         other => bail!("provider desconocido: {other} (usa ollama o llamacpp)"),
-    };
+    }
+    .with_token_key(token_key);
 
     let specs = Specs::detect();
-    let models = match backend.kind {
-        Kind::Ollama => models::list_ollama(&backend.url),
-        Kind::LlamaCpp => models::list_llamacpp(&backend.url),
+    // Se distingue «el endpoint está caído» de «responde y no tiene modelos»:
+    // lo primero se dice con la causa y cómo arreglarlo, no con un aviso tibio.
+    let catalog = match backend.kind {
+        Kind::Ollama => models::probe_ollama(&backend.url),
+        Kind::LlamaCpp => models::probe_llamacpp(&backend.url, &backend.token_key),
     };
-    if models.is_empty() {
-        eprintln!(
-            "aviso: no se ven modelos en {} ({}); ¿está el servidor arrancado?",
-            backend.url,
-            backend.label()
-        );
-    }
+    let models = match catalog {
+        Ok(list) => {
+            if list.is_empty() {
+                eprintln!(
+                    "aviso: {} responde pero no anuncia ningún modelo ({}); añade uno al router o usa `ollama pull`",
+                    backend.label(),
+                    backend.url
+                );
+            }
+            list
+        }
+        Err(err) => {
+            // Un 401/403 significa que el servidor está vivo y rechazó la clave:
+            // decir «está caído» ahí mandaba a arrancar algo que ya corría.
+            let (titulo, pista) = if err.unauthorized {
+                (
+                    format!(
+                        "el endpoint {} rechazó la clave en {}",
+                        backend.label(),
+                        backend.url
+                    ),
+                    "revisa --token-key / AGENT_TOKEN_KEY: debe coincidir con el `--api-key` del servidor (por defecto 123456)".to_string(),
+                )
+            } else {
+                (
+                    format!(
+                        "el endpoint {} está caído o no responde en {}",
+                        backend.label(),
+                        backend.url
+                    ),
+                    match backend.kind {
+                        Kind::Ollama => {
+                            "arranca `ollama serve` o apunta OLLAMA_URL al puerto correcto"
+                        }
+                        Kind::LlamaCpp => {
+                            "arranca llama-swap/llama-server o apunta LLAMACPP_URL al puerto correcto"
+                        }
+                    }
+                    .to_string(),
+                )
+            };
+            bail!("{titulo}\n  causa: {err}\n  pista: {pista}");
+        }
+    };
 
     // Descarga de modelos con el tope de 3 por proyecto.
     if let Some(name) = &cfg.pull {
@@ -286,16 +334,31 @@ fn run() -> Result<()> {
 
     // Modelo de chat: nunca un modelo de embeddings (bug de la v0.1).
     let model = match &cfg.model {
-        Some(name) => {
-            if let Some(found) = models.iter().find(|m| &m.id == name)
-                && found.is_embedding()
-            {
-                bail!(
-                    "'{name}' es un modelo de embeddings y no sirve para chat; usa `/models` para ver los válidos"
-                );
+        Some(name) => match models::resolve(&models, name) {
+            Some(found) if found.is_embedding() => bail!(
+                "'{name}' es un modelo de embeddings y no sirve para chat; usa `/models` para ver los válidos"
+            ),
+            Some(found) => {
+                if found.id != *name {
+                    eprintln!(
+                        "aviso: el servidor llama al modelo '{}'; se usa ese id",
+                        found.id
+                    );
+                }
+                found.id.clone()
             }
-            name.clone()
-        }
+            None => {
+                if !models.is_empty() {
+                    let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+                    eprintln!(
+                        "aviso: '{name}' no está en el catálogo de {}; disponibles: {}",
+                        backend.url,
+                        ids.join(", ")
+                    );
+                }
+                name.clone()
+            }
+        },
         None => {
             let picked = models::pick(&models, Role::Planner, &specs).unwrap_or_default();
             if picked.is_empty() {
@@ -338,6 +401,9 @@ fn run() -> Result<()> {
         workspace.root().display(),
         specs.summary()
     );
+    if !models.is_empty() {
+        println!("modelos: {}", models::catalog(&models));
+    }
     if let Some(embedder) = &embedder {
         println!("RAG semántico: {}", embedder.label());
     }
@@ -740,14 +806,26 @@ fn repl(
         }
         if let Some(name) = line.strip_prefix("/model ") {
             let name = name.trim();
-            if let Some(found) = orchestra.models.iter().find(|m| m.id == name)
-                && found.is_embedding()
-            {
-                eprintln!("'{name}' es de embeddings, no sirve para chat");
-                continue;
-            }
-            agent.set_provider(orchestra.backend.provider(name));
-            println!("modelo activo: {name}");
+            let resolved = match models::resolve(&orchestra.models, name) {
+                Some(found) if found.is_embedding() => {
+                    eprintln!("'{name}' es de embeddings, no sirve para chat");
+                    continue;
+                }
+                Some(found) => found.id.clone(),
+                None => {
+                    if orchestra.models.is_empty() {
+                        eprintln!("'{name}' no está en el catálogo del servidor");
+                    } else {
+                        eprintln!(
+                            "'{name}' no está en el catálogo; disponibles: {}",
+                            models::catalog(&orchestra.models)
+                        );
+                    }
+                    continue;
+                }
+            };
+            agent.set_provider(orchestra.backend.provider(&resolved));
+            println!("modelo activo: {resolved}");
             continue;
         }
         match line {
@@ -759,13 +837,31 @@ fn repl(
             }
             "/info" => println!("{}", info_block(orchestra)),
             "/models" | "/modelos" => {
+                if orchestra.models.is_empty() {
+                    println!(
+                        "  sin modelos: {} no anuncia ninguno",
+                        orchestra.backend.url
+                    );
+                }
                 for m in &orchestra.models {
-                    let kind = if m.is_embedding() {
-                        "embeddings"
-                    } else {
-                        "chat"
-                    };
-                    println!("  {} ({:.1}B, {kind})", m.id, m.params_b);
+                    let mut tags = Vec::new();
+                    if m.params_b > 0.0 {
+                        tags.push(format!("{:.1}B", m.params_b));
+                    }
+                    tags.push(
+                        if m.is_embedding() {
+                            "embeddings"
+                        } else {
+                            "chat"
+                        }
+                        .to_string(),
+                    );
+                    match m.loaded {
+                        Some(true) => tags.push("cargado".to_string()),
+                        Some(false) => tags.push("descargado".to_string()),
+                        None => {}
+                    }
+                    println!("  {} ({})", m.id, tags.join(", "));
                 }
             }
             "/memory" | "/memoria" => match orchestra.memory.lock() {
