@@ -6,7 +6,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStart=%h/.cargo/bin/local-agent --daemon --workspace %h/agent-workspace
+ExecStart=%h/.cargo/bin/agent --daemon --workspace %h/agent-workspace
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=30
