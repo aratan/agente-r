@@ -1,5 +1,5 @@
 [package]
-name = "local-agent"
+name = "agent"
 version = "0.1.0"
 edition = "2024"
 description = "Agente LLM local (Ollama / llama.cpp) con shell, ficheros y navegador"
