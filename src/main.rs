@@ -183,9 +183,8 @@ fn run() -> Result<()> {
         None => {
             // PolyStrata arranca con su modelo de referencia; si el motor no lo
             // anuncia, se cae a la elección por hardware de siempre.
-            let picked =
-                models::startup(&models, backend.default_model(), Role::Planner, &specs)
-                    .unwrap_or_default();
+            let picked = models::startup(&models, backend.default_model(), Role::Planner, &specs)
+                .unwrap_or_default();
             if picked.is_empty() {
                 bail!("no hay ningún modelo de chat instalado en {}", backend.url);
             }

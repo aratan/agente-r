@@ -35,7 +35,7 @@ fn main() {
 /// Parsea una operación como "5 + 3" en (5.0, '+', 3.0)
 fn parse_operation(input: &str) -> Option<(f64, char, f64)> {
     let parts: Vec<&str> = input.split_whitespace().collect();
-    
+
     if parts.len() != 3 {
         return None;
     }

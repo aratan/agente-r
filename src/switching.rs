@@ -54,9 +54,7 @@ pub fn command(agent: &mut Agent, orchestra: &Arc<Orchestra>, rest: &str, curren
         // y aquí hace falta saber a qué puerto apunta.
         "polystrata" | "strata" if !url.is_empty() => Backend::polystrata(url),
         _ => {
-            eprintln!(
-                "uso: /provider <nombre|ollama|llamacpp|polystrata> [url] [token-key]"
-            );
+            eprintln!("uso: /provider <nombre|ollama|llamacpp|polystrata> [url] [token-key]");
             eprintln!("     /provider save <nombre> · list · test [nombre]");
             return current.to_string();
         }

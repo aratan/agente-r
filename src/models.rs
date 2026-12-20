@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::hardware::{self, Specs};
 
@@ -542,12 +542,14 @@ mod tests {
 
     #[test]
     fn el_modelo_de_referencia_nunca_es_un_modelo_de_embeddings() {
-        let models = vec![
-            model("nomic-embed-text", 0.1),
-            model("chico:3b", 3.0),
-        ];
+        let models = vec![model("nomic-embed-text", 0.1), model("chico:3b", 3.0)];
         assert_eq!(
-            startup(&models, Some("nomic-embed-text"), Role::Planner, &specs(32.0)),
+            startup(
+                &models,
+                Some("nomic-embed-text"),
+                Role::Planner,
+                &specs(32.0)
+            ),
             Some("chico:3b".into())
         );
     }
