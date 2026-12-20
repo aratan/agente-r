@@ -8,6 +8,7 @@ use anyhow::Result;
 use crate::goals::{self, GoalState};
 use crate::memory::{self, Memory};
 use crate::provider::{Embedder, LlmProvider, Msg};
+use crate::rules;
 use crate::tools::ToolRegistry;
 
 const HISTORY_LIMIT: usize = 24;
@@ -35,6 +36,8 @@ pub struct AgentOptions {
     /// Registro reducido (solo memoria) para la fase de auto-mejora.
     pub reflect_tools: Option<Arc<ToolRegistry>>,
     pub goal: Option<Arc<GoalState>>,
+    /// Bloque de reglas del proyecto (`AGENTS.md` + `.agent/rules.md`).
+    pub rules: Option<String>,
     pub depth: usize,
     pub max_steps: usize,
 }
@@ -46,6 +49,8 @@ pub struct Agent {
     opts: AgentOptions,
     history: Vec<Msg>,
     last_transcript: String,
+    /// `/code`: insiste en las reglas del proyecto al escribir código.
+    code_mode: bool,
 }
 
 impl Agent {
@@ -62,6 +67,7 @@ impl Agent {
             opts,
             history: Vec::new(),
             last_transcript: String::new(),
+            code_mode: false,
         }
     }
 
@@ -73,6 +79,30 @@ impl Agent {
     /// Cambia de modelo en caliente (comando `/model`).
     pub fn set_provider(&mut self, provider: Box<dyn LlmProvider>) {
         self.provider = provider;
+    }
+
+    /// Recarga el bloque de reglas del proyecto (comando `/code`).
+    pub fn set_project_rules(&mut self, block: Option<String>) {
+        self.opts.rules = block;
+    }
+
+    /// Activa o desactiva el recordatorio de reglas al escribir código.
+    pub fn set_code_mode(&mut self, on: bool) {
+        self.code_mode = on;
+    }
+
+    /// Prompt de sistema efectivo: base + reglas de proyecto + modo código.
+    fn agent_system(&self) -> String {
+        let mut out = self.system.clone();
+        if let Some(rules) = &self.opts.rules {
+            out.push_str("\n\n");
+            out.push_str(rules);
+        }
+        if self.code_mode {
+            out.push_str("\n\n");
+            out.push_str(rules::CODE_DIRECTIVE);
+        }
+        out
     }
 
     pub fn tools(&self) -> Vec<String> {
@@ -309,8 +339,9 @@ impl Agent {
     }
 
     fn system_with_recall(&self, input: &str) -> String {
+        let base = self.agent_system();
         let Some(memory) = &self.opts.memory else {
-            return self.system.clone();
+            return base;
         };
         let qvec = self
             .opts
@@ -322,8 +353,8 @@ impl Agent {
             .ok()
             .and_then(|mem| mem.recall(input, qvec.as_deref(), 5));
         match block {
-            Some(context) => format!("{}\n\n{context}", self.system),
-            None => self.system.clone(),
+            Some(context) => format!("{base}\n\n{context}"),
+            None => base,
         }
     }
 
@@ -510,6 +541,7 @@ mod tests {
                 reflect: false,
                 reflect_tools: None,
                 goal: None,
+                rules: None,
                 depth: 0,
                 max_steps: 4,
             },
@@ -518,6 +550,33 @@ mod tests {
         assert_eq!(answer, "hecho");
         assert_eq!(*veces.lock().unwrap(), 1);
         assert!(!agent.history.is_empty());
+    }
+
+    #[test]
+    fn el_prompt_de_sistema_lleva_reglas_y_modo_codigo() {
+        let mut agent = Agent::new(
+            Box::new(Guionizado {
+                turnos: Mutex::new(Vec::new()),
+            }),
+            Arc::new(ToolRegistry::empty()),
+            "base".into(),
+            AgentOptions {
+                memory: None,
+                embedder: None,
+                reflect: false,
+                reflect_tools: None,
+                goal: None,
+                rules: Some("### AGENTS.md\nlimite 300 lineas".into()),
+                depth: 0,
+                max_steps: 1,
+            },
+        );
+        assert!(agent.agent_system().contains("limite 300 lineas"));
+        assert!(!agent.agent_system().contains("Modo código"));
+        agent.set_code_mode(true);
+        assert!(agent.agent_system().contains("Modo código"));
+        agent.set_code_mode(false);
+        assert!(!agent.agent_system().contains("Modo código"));
     }
 
     #[test]
@@ -595,6 +654,7 @@ mod tests {
                 reflect: false,
                 reflect_tools: None,
                 goal: Some(estado.clone()),
+                rules: None,
                 depth: 0,
                 max_steps: 2,
             },

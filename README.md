@@ -1,13 +1,16 @@
-# local-agent
+# agente-r
 
 [![CI](https://github.com/aratan/agente-r/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aratan/agente-r/actions/workflows/ci.yml)
 
-Agente LLM **local** en Rust sobre **Ollama (:11434)** o **llama.cpp `llama-server` (:8083)**,
-con RAG, buscador web gratuito, memoria persistente, auto-mejora acotada, subagentes
-recursivos, agenda, y control de shell, ficheros, navegador, multimedia, escritorio,
-correo, Telegram y voz.
+Agente LLM **local** en Rust sobre **Ollama (:11434)**, **llama.cpp `llama-server`
+(:8083)** o **PolyStrata (:8081, se autodetecta)**, con RAG, buscador web gratuito,
+memoria persistente, auto-mejora acotada, subagentes recursivos, agenda, y control de
+shell, ficheros, navegador, multimedia, escritorio, correo, Telegram y voz.
 
-Sin async, sin estado global, 4 dependencias (`anyhow`, `serde`, `serde_json`, `ureq`,
+> **Nombres.** El paquete de Rust se llama `agent` (`Cargo.toml`) y la ayuda de
+> `--help` se presenta como `local-agent`. Es el mismo binario.
+
+Sin async, sin estado global, 5 dependencias (`anyhow`, `serde`, `serde_json`, `ureq`,
 `tungstenite`) y todo el conocimiento en ficheros de texto revisables.
 
 ## Arranque rápido
@@ -15,6 +18,7 @@ Sin async, sin estado global, 4 dependencias (`anyhow`, `serde`, `serde_json`, `
 ```bash
 cargo run -- --info                                  # hardware, modelos y modelo por rol
 cargo run -- "lista los ficheros y dime qué hace main.rs"
+cargo run -- -i "resume el proyecto"                  # esa tarea y luego sigue en el REPL
 cargo run -- --goal "deja cargo test en verde en src" # persigue la meta
 cargo run -- --daemon                                # ejecuta la agenda periódica
 cargo run -- --telegram                              # TELEGRAM_BOT_TOKEN=...
@@ -28,8 +32,98 @@ La clave del endpoint de modelos se envía como `Authorization: Bearer`:
 
 ## Comandos del REPL
 
-`/goal <texto>` · `/model <nombre>` · `/models` · `/models` · `/info` · `/memory`
+`/goal <texto>` · `/goal-resolve <id> <applied|not-applied> <evidencia>` ·
+`/model <nombre>` · `/models` · `/info` · `/memory`
+`/provider <ollama|llamacpp|polystrata> <url> [token-key]` · `/code [on|off]`
 `/improve` · `/new` · `/help` · `/exit`
+
+Varios tienen alias en español: `/quit` y `/salir`, `/ayuda`, `/nuevo`, `/modelos`,
+`/memoria`, `/mejorar`, `/codigo`.
+
+`/provider llamacpp http://100.78.204.121:8083/v1` apunta a un llama-server
+remoto (acepta la URL con o sin `/v1`), sondea su catálogo con el token indicado
+(sin token no envía cabecera) y deja elegir con `/model`. El cambio alcanza a
+`/info` y a los subagentes que nazcan después, y queda guardado junto al modelo
+en `.agent/session.json` (permisos 0600) para reutilizarlo al arrancar; una
+bandera explícita (`--provider`, `--model`, `--token-key`) siempre manda.
+
+`/provider polystrata http://127.0.0.1:8081` apunta a un motor PolyStrata (acepta
+la URL con o sin `/v1`). A diferencia de los otros dos, **se autodetecta al
+arrancar** sin bandera ni URL: si `http://127.0.0.1:8081` responde con catálogo,
+es queda como backend y se reutiliza la lista ya sondeada. El modelo por defecto
+es el de referencia que anuncia el motor (`qwen4-35b-a3b-ud-iq2_xs`); si el motor
+ya no lo publica, se vuelve a la elección por hardware. La clave se ignora en la
+sonda del catálogo (el servidor no la pide), pero se envía igual en las
+inferencias por si el motor llegara a exigirla.
+
+> **Con PolyStrata el RAG es solo léxico.** El RAG semántico necesita un modelo de
+> embeddings y PolyStrata no expone el endpoint que lo descubre, así que la
+> recuperación queda en **BM25** sobre el texto. La búsqueda léxico-coseno sigue
+> disponible si además arranca Ollama con `nomic-embed-text`.
+
+### Varios endpoints con nombre
+
+```text
+/provider save casa        guarda el endpoint y modelo activos como "casa"
+/provider list             lista los perfiles de .agent/providers.json
+/provider test             sondea todos y dice cuáles responden y qué tienen cargado
+/provider test casa        sondea solo ese
+/provider casa             cambia a ese perfil (también actualiza la sesión)
+```
+
+## Referencia de CLI
+
+`--help` imprime esta misma tabla.
+
+### Banderas
+
+| Bandera | Efecto | Defecto |
+|---|---|---|
+| `-p, --provider` | `ollama`, `llamacpp` o `polystrata`; manda sobre lo recordado en sesión | `ollama`, salvo PolyStrata autodetectado |
+| `-m, --model` | modelo de chat; se rechaza un modelo de embeddings | el mejor según hardware (con PolyStrata, su modelo de referencia) |
+| `-w, --workspace` | raíz de ficheros, shell y `.agent/` | `.` |
+| `--token-key` | `Authorization: Bearer` del endpoint; vacía = sin cabecera | `123456` |
+| `--max-steps` | pasos por turno | 15 |
+| `--max-depth` | niveles de subagentes | 3 |
+| `--max-agents` | subagentes por sesión | 12 |
+| `--goal-attempts` | intentos por lote de `--goal` | 8 |
+| `--no-reflect` | desactiva la consolidación (RSI) | consolidación activa |
+| `-i, --interactive` | resuelve la petición y sigue en el REPL | no |
+| `--info` | hardware, modelos y estado; sale | — |
+| `--pull <modelo>` | descarga un modelo; solo Ollama, máx. 3 por proyecto | — |
+| `--goal "<texto>"` | un lote y persiste el progreso | — |
+| `--daemon` | agenda + objetivo activo, proceso vivo | — |
+| `--daemon-once` | ejecuta los vencimientos una vez y sale | — |
+| `--telegram` | atiende Telegram; requiere `TELEGRAM_BOT_TOKEN` | — |
+| `--voice` | conversación por micrófono y voz | — |
+| `--every <30m> --task "..."` | añade una tarea a la agenda y sale | — |
+| `-h, --help` | esta ayuda | — |
+
+Las palabras sueltas que no empiezan por `-` se toman como petición de un turno.
+Una opción desconocida es un error: el proceso no adivina.
+
+### Variables de entorno
+
+| Variable | Para qué |
+|---|---|
+| `OLLAMA_URL`, `LLAMACPP_URL`, `POLYSTRATA_URL` | URL de cada backend (PolyStrata: `http://127.0.0.1:8081`) |
+| `AGENT_TOKEN_KEY` | clave alternativa a `--token-key` |
+| `AGENT_EMBED_MODEL` | modelo de embeddings (defecto `nomic-embed-text`) |
+| `AGENT_MEMORY_MAX` | tope de recuerdos (defecto 500) |
+| `AGENT_CONTEXT` | contexto asumido; dimensiona la KV cache (defecto 65536) |
+| `AGENT_BROWSER`, `AGENT_BROWSER_PORT` | binario y puerto de Chrome para CDP |
+| `AGENT_WEB_MIN_INTERVAL_MS` | pausa mínima entre búsquedas |
+| `TELEGRAM_BOT_TOKEN` | token del bot de Telegram |
+| `AGENT_PIPER_MODEL`, `AGENT_WHISPER_MODEL` | rutas de voz TTS/STT |
+| `AGENT_GOAL_MAX_CYCLES_PER_HOUR`, `AGENT_GOAL_MAX_CYCLES_TOTAL` | presupuesto de ciclos |
+| `AGENT_GOAL_SOAK_SECONDS`, `AGENT_GOAL_SOAK_INTERVAL_MS`, `AGENT_GOAL_SOAK_PATH` | ajuste del soak manual |
+
+## Reglas de proyecto
+
+Al arrancar se cargan `AGENTS.md` (raíz del workspace) y `.agent/rules.md` en el
+prompt de sistema, cada uno recortado a 6000 caracteres para no comerse la
+ventana de un modelo local. `/code` los recarga desde disco y añade la orden de
+aplicarlos al generar código.
 
 ## Qué hace
 
@@ -121,7 +215,7 @@ y hacerlo sin supervisión sería irresponsable. Las mejoras son datos, no códi
 - Presupuesto por defecto: 120 ciclos por hora y 50.000 ciclos acumulados por objetivo.
   Ajustable con `AGENT_GOAL_MAX_CYCLES_PER_HOUR` y `AGENT_GOAL_MAX_CYCLES_TOTAL`; al
   agotarse, el objetivo se pausa y solo se reanuda explícitamente tras revisar el consumo.
-- ### Ensayo prolongado de persistencia (manual)
+- **Ensayo prolongado de persistencia (manual)**
 - Ejecuta un harness sintético de larga duración que reabre `.agent/goal.json`, completa ciclos y simula una interrupción cada 17 iteraciones entre la intención y el resultado de una herramienta.
 - El harness reconcilia únicamente operaciones sintéticas; no llama a proveedores, red ni herramientas externas.
 - Por defecto dura 48 horas y registra cada minuto duración, iteraciones, recuperaciones, tamaño del estado y pico de RSS en Linux.
@@ -172,19 +266,56 @@ o una voz femenina `es_ES-*`); si no está, usa `espeak-ng -v es+f3`. STT con **
 
 ## Diseño (patrones + KISS)
 
-```
-main.rs        CLI, REPL, daemon, canales     Inyección de dependencias
-orchestra.rs   subagentes, presupuesto        Mediator + límites por hardware
-agent.rs       pensar→actuar→observar→RSI     Template Method
-provider.rs    Ollama | llama.cpp             Strategy + Adapter (+ Embedder)
-tools.rs       Tool + ToolRegistry            Command + Registry (por rol)
-memory.rs      BM25 + coseno                  Repository
-web.rs         DDG/Brave/Bing por CDP         Strategy + caché/throttle
-models.rs      elección por rol y hardware    Policy + registro de descargas
-ext.rs         tools Python, skills, MCP      Plugin/Pipeline (stdin→stdout)
-scheduler.rs   tareas periódicas              Scheduler persistente
-goals.rs       metas con evidencia            State + retry con cambio de estrategia
-```
+Crate plano de un solo contexto: sin `contracts.rs`, `domain/` ni `adapters/`. La
+tabla separa las cuatro capas por lo que hacen, no por directorios.
+
+### Arranque y CLI
+
+| Módulo | Qué hace | Patrón |
+|---|---|---|
+| `main.rs` | cablea dependencias y despacha el modo | Composition root |
+| `cli.rs` | banderas, `Config` y `--help` | Parse + ayuda |
+| `startup.rs` | elección de backend al arrancar | Selección |
+| `app.rs` | construcción del agente raíz | Builder |
+| `repl.rs` | bucle interactivo y comandos `/` | REPL |
+| `daemon.rs` | daemon, agenda y canales Telegram/voz | Runner de bucles |
+| `daemon_lock.rs` | `flock`: un solo daemon por workspace | Guard |
+
+### Agente y orquestación
+
+| Módulo | Qué hace | Patrón |
+|---|---|---|
+| `agent.rs` | RAG → pensar → actuar → observar → RSI | Template Method |
+| `orchestra/mod.rs` | subagentes en varios niveles | Mediator |
+| `orchestra/limits.rs` | límites fijos y mandato repartido | Value object |
+| `orchestra/slots.rs` | reserva de huecos y presupuesto | Pool |
+| `orchestra/spawn.rs` | crear y ejecutar un subagente | Spawn |
+| `tools.rs` | `Tool` + registro por rol | Command + Registry |
+| `ext.rs` | tools Python, skills, MCP | Plugin (stdin→stdout) |
+
+### Proveedores y modelos
+
+| Módulo | Qué hace | Patrón |
+|---|---|---|
+| `provider.rs` | `LlmProvider` para tres backends + `Embedder` | Strategy + Adapter |
+| `models.rs` | catálogo, elección por rol y descargas | Policy + registro |
+| `profiles.rs` | endpoints con nombre (`.agent/providers.json`) | Registro |
+| `switching.rs` | cambio en caliente de backend y modelo | Hot swap |
+| `session.rs` | último provider/modelo en `.agent/session.json` | Persistencia de sesión |
+| `hardware.rs` | detección y presupuesto de RAM/VRAM | Probe |
+
+### Capacidades y estado
+
+| Módulo | Qué hace | Patrón |
+|---|---|---|
+| `memory.rs` | BM25 + coseno + memoria persistente | Repository |
+| `web.rs` | DDG/Brave/Bing por CDP | Strategy + caché/throttle |
+| `browser.rs` | Chrome por CDP sobre WebSocket | Adapter |
+| `media.rs` | audio/vídeo, escritorio y correo | Adapter de herramientas |
+| `scheduler.rs` | tareas periódicas persistentes | Scheduler |
+| `goals.rs` | metas con evidencia y verificación | State + retry |
+| `rules.rs` | `AGENTS.md` y `.agent/rules.md` al prompt | Carga de reglas |
+| `info.rs` | bloque de estado de `/info` | Presentación |
 
 ## Seguridad y límites reales
 
@@ -198,10 +329,21 @@ goals.rs       metas con evidencia            State + retry con cambio de estrat
 ## Verificación
 
 ```bash
-cargo test                     # 38 tests: memoria, RAG, modelos, hardware, agenda,
-                               # orquestación, agente (proveedor guionizado), Python y MCP
-cargo test -- --ignored        # CDP real: abre file://, lee y hace click
+cargo test                # 94 tests en verde, 3 ignorados
+cargo check               # sin warnings
+cargo test -- --ignored   # los 3 de la tabla, cada uno con su motivo
 ```
 
-Estado comprobado en este equipo: `cargo build` y `cargo test` en verde; elección de modelo
-excluyendo embeddings; tools Python y servidor MCP creados y ejecutados de verdad en tests.
+Los 3 ignorados no fallan por CI: se ejecutan a mano y cada uno lo dice en su
+atributo `#[ignore = "..."]`.
+
+| Test | Por qué está ignorado |
+|---|---|
+| `browser.rs` | abre Chrome headless de verdad |
+| `goals.rs` | soak de 48 h; se lanza con `scripts/goal-soak.sh` |
+| `memory.rs` | es un banco de medida, no una aserción |
+
+Estado comprobado en este equipo: `cargo check` y `cargo test` en verde
+(99 passed, 0 failed, 3 ignored); elección de modelo excluyendo embeddings;
+tools Python y servidor MCP creados y ejecutados de verdad en tests; el backend
+PolyStrata autodetectado y usado de verdad contra un motor en marcha.

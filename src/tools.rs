@@ -1348,18 +1348,19 @@ impl Tool for SystemInfoTool {
     }
     fn run(&self, _args: &Value) -> Result<String> {
         let orch = &self.orch;
+        let backend = orch.backend();
         let mut out = format!(
             "Hardware: {}\nBackend: {} ({})\nSubagentes: {} libres de {}, {} en ejecución, profundidad máx {}\n",
             orch.specs.summary(),
-            orch.backend.label(),
-            orch.backend.url,
+            backend.label(),
+            backend.url,
             orch.agents_left(),
             orch.limits.max_agents,
             orch.running(),
             orch.limits.max_depth
         );
         out.push_str("Modelos instalados:\n");
-        for model in &orch.models {
+        for model in &orch.models() {
             out.push_str(&format!(
                 "- {} ({:.1}B, {:.2} GB, {})\n",
                 model.id, model.params_b, model.size_gb, model.family
@@ -1418,17 +1419,19 @@ impl Tool for ModelPullTool {
     }
     fn run(&self, args: &Value) -> Result<String> {
         let name = req_str(args, "name")?;
-        if self.orch.backend.kind != Kind::Ollama {
+        let backend = self.orch.backend();
+        if backend.kind != Kind::Ollama {
             bail!(
-                "las descargas solo se gestionan con Ollama; en llama.cpp los GGUF se colocan a mano"
+                "las descargas solo se gestionan con Ollama; con llama.cpp y \
+                 PolyStrata los modelos se declaran fuera del agente"
             );
         }
-        if self.orch.models.iter().any(|m| m.id == name) {
+        if self.orch.models().iter().any(|m| m.id == name) {
             return Ok(format!("'{name}' ya está instalado"));
         }
         let mut ledger = Downloads::open(self.orch.downloads.clone())?;
         ledger.ensure_slot(&name)?;
-        let message = crate::models::pull_ollama(&self.orch.backend.url, &name)?;
+        let message = crate::models::pull_ollama(&backend.url, &name)?;
         ledger.record(&name)?;
         Ok(format!(
             "{message}. Descargas usadas en este proyecto: {}/{}",

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::hardware::{self, Specs};
 
@@ -143,18 +143,31 @@ pub fn probe_ollama(url: &str) -> Result<Vec<Model>, ProbeError> {
 pub fn probe_llamacpp(url: &str, token_key: &str) -> Result<Vec<Model>, ProbeError> {
     // llama-server / llama-swap exigen `Authorization: Bearer <--api-key>` ya
     // en el catálogo; sin la cabecera responden 401 y parecía un endpoint caído.
-    let value = fetch_json(
-        &format!("{}/v1/models", url.trim_end_matches('/')),
-        Some(token_key),
-    )?;
+    let value = fetch_json(&models_url(url), Some(token_key))?;
+    Ok(parse_catalog(&value, "llamacpp"))
+}
+
+/// Catálogo de PolyStrata. Ignora `Authorization`, así que no se envía cabecera:
+/// la API es la misma OpenAI y cambian el servidor y el puerto.
+pub fn probe_polystrata(url: &str) -> Result<Vec<Model>, ProbeError> {
+    let value = fetch_json(&models_url(url), None)?;
+    Ok(parse_catalog(&value, "polystrata"))
+}
+
+fn models_url(url: &str) -> String {
+    format!("{}/v1/models", url.trim_end_matches('/'))
+}
+
+/// Convierte la lista `/v1/models` de cualquier servidor OpenAI-compatible.
+fn parse_catalog(value: &Value, family: &str) -> Vec<Model> {
     let Some(items) = value["data"].as_array() else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
-    Ok(items
+    items
         .iter()
         .filter_map(|m| {
             let id = m["id"].as_str()?.to_string();
-            // llama-swap publica el estado en `status.value`.
+            // llama-swap y PolyStrata publican el estado en `status.value`.
             let loaded = m["status"]["value"].as_str().map(|state| {
                 let state = state.to_lowercase();
                 state == "loaded" || state == "running"
@@ -163,11 +176,33 @@ pub fn probe_llamacpp(url: &str, token_key: &str) -> Result<Vec<Model>, ProbeErr
                 id,
                 params_b: 0.0,
                 size_gb: 0.0,
-                family: "llamacpp".into(),
+                family: family.into(),
                 loaded,
             })
         })
-        .collect())
+        .collect()
+}
+
+/// Línea legible de un modelo para `/models`: tamaño y estado.
+pub fn describe(model: &Model) -> String {
+    let mut tags = Vec::new();
+    if model.params_b > 0.0 {
+        tags.push(format!("{:.1}B", model.params_b));
+    }
+    tags.push(
+        if model.is_embedding() {
+            "embeddings"
+        } else {
+            "chat"
+        }
+        .to_string(),
+    );
+    match model.loaded {
+        Some(true) => tags.push("cargado".to_string()),
+        Some(false) => tags.push("descargado".to_string()),
+        None => {}
+    }
+    format!("{} ({})", model.id, tags.join(", "))
 }
 
 /// Lista legible del catálogo, marcando lo que el servidor tiene cargado.
@@ -221,6 +256,22 @@ pub fn pick(models: &[Model], role: Role, specs: &Specs) -> Option<String> {
         }
     }
     best.map(|(_, m)| m.id.clone())
+}
+
+/// Con qué modelo arranca el agente: el de referencia del backend si el catálogo
+/// lo anuncia y no es de embeddings; si no, la elección por hardware.
+pub fn startup(
+    models: &[Model],
+    reference: Option<&str>,
+    role: Role,
+    specs: &Specs,
+) -> Option<String> {
+    reference
+        .filter(|m| !m.trim().is_empty())
+        .and_then(|m| resolve(models, m))
+        .filter(|m| !m.is_embedding())
+        .map(|m| m.id.clone())
+        .or_else(|| pick(models, role, specs))
 }
 
 fn score(model: &Model, role: Role, fit: f64) -> f64 {
@@ -465,6 +516,73 @@ mod tests {
     }
 
     #[test]
+    fn arranca_con_el_modelo_de_referencia_si_el_catalogo_lo_anuncia() {
+        // El de referencia manda aunque no quepa: es el que trae el motor de pie.
+        let models = vec![model("chico:3b", 3.0), model("qwen4-xs", 35.0)];
+        assert_eq!(
+            startup(&models, Some("qwen4-xs"), Role::Planner, &specs(32.0)),
+            Some("qwen4-xs".into())
+        );
+    }
+
+    #[test]
+    fn arranca_elegido_por_hardware_si_el_referencia_no_esta() {
+        let models = vec![model("chico:3b", 3.0)];
+        // El motor no anuncia el nombre de referencia.
+        assert_eq!(
+            startup(&models, Some("qwen4-xs"), Role::Planner, &specs(32.0)),
+            Some("chico:3b".into())
+        );
+        // Sin referencia (ollama, llama.cpp) se elige igual por hardware.
+        assert_eq!(
+            startup(&models, None, Role::Planner, &specs(32.0)),
+            Some("chico:3b".into())
+        );
+    }
+
+    #[test]
+    fn el_modelo_de_referencia_nunca_es_un_modelo_de_embeddings() {
+        let models = vec![
+            model("nomic-embed-text", 0.1),
+            model("chico:3b", 3.0),
+        ];
+        assert_eq!(
+            startup(&models, Some("nomic-embed-text"), Role::Planner, &specs(32.0)),
+            Some("chico:3b".into())
+        );
+    }
+
+    #[test]
+    fn parsea_el_catalogo_real_de_polystrata() {
+        // Recortado de `/v1/models` del motor strata-poly en ejecución.
+        let value = json!({
+            "object": "list",
+            "data": [
+                {"id": "qwen4-35b-a3b-ud-iq2_xs", "status": {"value": "loaded"},
+                 "max_model_len": 131072},
+                {"id": "qwen4-vision", "source": "preset", "status": {"value": "unloaded"}},
+                {"id": "swift-qwen4-35b-a3b-gsq-rco-iq3_s", "source": "preset",
+                 "status": {"value": "unloaded"}}
+            ]
+        });
+        let models = parse_catalog(&value, "polystrata");
+        assert_eq!(models.len(), 3);
+        // El que está cargado es el que el catálogo marca como activo.
+        assert_eq!(models[0].id, "qwen4-35b-a3b-ud-iq2_xs");
+        assert_eq!(models[0].loaded, Some(true));
+        assert_eq!(models[1].id, "qwen4-vision");
+        assert_eq!(models[1].loaded, Some(false));
+        assert!(models.iter().all(|m| m.family == "polystrata"));
+        // Ninguno es de embeddings: todos sirven para chat.
+        assert!(models.iter().all(|m| !m.is_embedding()));
+    }
+
+    #[test]
+    fn sin_lista_data_el_catalogo_queda_vacio() {
+        assert!(parse_catalog(&json!({}), "polystrata").is_empty());
+    }
+
+    #[test]
     fn interpreta_tamanos() {
         assert_eq!(parse_params("9.0B"), Some(9.0));
         assert!((parse_params("268.10M").unwrap() - 0.2681).abs() < 1e-9);
@@ -593,6 +711,29 @@ mod tests {
         assert_eq!(modelos.len(), 1);
         assert_eq!(modelos[0].id, "Qwen4-agent");
         assert_eq!(modelos[0].loaded, Some(true));
+    }
+
+    #[test]
+    fn la_sonda_de_polystrata_no_manda_cabecera_de_autorizacion() {
+        // PolyStrata ignora `Authorization`: enviarla sería ruido y además el
+        // servidor no la pide, así que la sonda va sin cabecera.
+        let cuerpo = r#"{"data":[{"id":"qwen4-35b-a3b-ud-iq2_xs","status":{"value":"loaded"}}]}"#;
+        let respuesta = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            cuerpo.len(),
+            cuerpo
+        );
+        let respuesta: &'static str = Box::leak(respuesta.into_boxed_str());
+        let (url, handle) = servidor_de_una_vez(respuesta);
+        let modelos = probe_polystrata(&url).unwrap();
+        let peticion = handle.join().unwrap().to_ascii_lowercase();
+        assert!(
+            !peticion.contains("authorization"),
+            "la sonda envió una clave que PolyStrata no usa: {peticion}"
+        );
+        assert_eq!(modelos.len(), 1);
+        assert_eq!(modelos[0].id, "qwen4-35b-a3b-ud-iq2_xs");
+        assert_eq!(modelos[0].family, "polystrata");
     }
 
     #[test]

@@ -1,0 +1,188 @@
+//! Configuración de arranque y ayuda del CLI.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, bail};
+
+pub(crate) const USAGE: &str = "\
+local-agent · agente LLM local (Ollama / llama.cpp / PolyStrata) con RAG, web,
+memoria y subagentes
+
+USO
+  local-agent [opciones] [petición...]
+  local-agent -i [petición...]        resuelve la petición y sigue en el REPL
+  local-agent --goal \"objetivo\"        ejecuta un lote y persiste el progreso
+  local-agent --goal \"objetivo\" --daemon trabaja por lotes hasta completar
+  local-agent --daemon                 reanuda el objetivo activo y la agenda periódica
+  local-agent --telegram               atiende Telegram (TELEGRAM_BOT_TOKEN)
+  local-agent --voice                  conversación por micrófono y voz
+  local-agent --info                   hardware, modelos y estado
+  local-agent --pull <modelo>          descarga un modelo (máx. 3 por proyecto)
+
+OPCIONES
+  -p, --provider <backend>           ollama, llamacpp o polystrata (sin esta opción
+                                     se autodetecta polystrata al arrancar)
+  -m, --model <nombre>               modelo de chat (mejor para el hardware;
+                                     polystrata usa su modelo de referencia)
+  -w, --workspace <dir>              raíz de ficheros y shell
+      --token-key <clave>            clave de API del endpoint (defecto 123456)
+      --max-steps <n>                pasos por turno (defecto 15)
+      --max-depth <n>                niveles de subagentes (defecto 3)
+      --max-agents <n>               subagentes por sesión (defecto 12)
+      --goal-attempts <n>            intentos de --goal (defecto 8)
+      --no-reflect                   desactiva la consolidación (RSI)
+  -i, --interactive                  tras la petición inicial, mantiene el REPL abierto
+      --every <30m> --task \"...\"      añade una tarea a la agenda y sale
+      --daemon-once                  ejecuta vencimientos una vez y sale
+  -h, --help                         esta ayuda
+
+ENTORNO
+  OLLAMA_URL, LLAMACPP_URL, POLYSTRATA_URL, AGENT_TOKEN_KEY, AGENT_EMBED_MODEL,
+  AGENT_BROWSER_PORT, AGENT_WEB_MIN_INTERVAL_MS, AGENT_MEMORY_MAX,
+  TELEGRAM_BOT_TOKEN, AGENT_PIPER_MODEL, AGENT_WHISPER_MODEL
+
+REPL: /help · /goal <texto> · /goal-resolve <id> <applied|not-applied> <evidencia>
+      /model <nombre> · /models · /provider <backend|nombre> [url] [token-key]
+      /provider save <nombre> · /provider list · /provider test [nombre]
+      /code [on|off] (reglas de AGENTS.md al escribir código) · /info · /memory
+      /improve · /new · /exit
+
+REGLAS DE PROYECTO
+  Al arrancar se cargan AGENTS.md y .agent/rules.md del workspace en el prompt
+  de sistema (cada uno recortado a 6000 caracteres). `/code` lo recarga y
+  recuerda aplicarlo al generar código.
+
+SESIÓN
+  El último `/provider` y `/model` se guardan en .agent/session.json y se
+  reutilizan al arrancar; `--provider`, `--model` y `--token-key` mandan.
+  Los endpoints con nombre viven en .agent/providers.json.";
+
+#[derive(Debug, Clone)]
+pub(crate) struct Config {
+    pub(crate) provider: String,
+    /// `-p/--provider` explícito: manda sobre lo recordado en `.agent/`.
+    pub(crate) provider_set: bool,
+    pub(crate) model: Option<String>,
+    pub(crate) token_key: Option<String>,
+    pub(crate) workspace: PathBuf,
+    pub(crate) max_steps: usize,
+    pub(crate) max_depth: usize,
+    pub(crate) max_agents: usize,
+    pub(crate) goal_attempts: usize,
+    pub(crate) reflect: bool,
+    /// `-i/--interactive`: no salir tras la petición inicial.
+    pub(crate) interactive: bool,
+    pub(crate) info: bool,
+    pub(crate) pull: Option<String>,
+    pub(crate) goal: Option<String>,
+    pub(crate) daemon: bool,
+    pub(crate) daemon_once: bool,
+    pub(crate) telegram: bool,
+    pub(crate) voice: bool,
+    pub(crate) every: Option<String>,
+    pub(crate) task: Option<String>,
+    pub(crate) prompt: Vec<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            provider: "ollama".into(),
+            provider_set: false,
+            model: None,
+            token_key: None,
+            workspace: PathBuf::from("."),
+            max_steps: 15,
+            max_depth: 3,
+            max_agents: 12,
+            goal_attempts: 8,
+            reflect: true,
+            interactive: false,
+            info: false,
+            pull: None,
+            goal: None,
+            daemon: false,
+            daemon_once: false,
+            telegram: false,
+            voice: false,
+            every: None,
+            task: None,
+            prompt: Vec::new(),
+        }
+    }
+}
+
+/// Variable de entorno o valor por defecto.
+pub(crate) fn env_or(key: &str, default: &str) -> String {
+    std::env::var(key).unwrap_or_else(|_| default.to_string())
+}
+
+pub(crate) fn parse_args(args: Vec<String>) -> Result<Config> {
+    let mut cfg = Config::default();
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        let mut value = |name: &str| -> Result<String> {
+            iter.next()
+                .with_context(|| format!("{name} necesita un valor"))
+        };
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            "-p" | "--provider" => {
+                cfg.provider = value("--provider")?;
+                cfg.provider_set = true;
+            }
+            "-m" | "--model" => cfg.model = Some(value("--model")?),
+            "--token-key" => cfg.token_key = Some(value("--token-key")?),
+            "-w" | "--workspace" => cfg.workspace = PathBuf::from(value("--workspace")?),
+            "--max-steps" => cfg.max_steps = value("--max-steps")?.parse().unwrap_or(15),
+            "--max-depth" => cfg.max_depth = value("--max-depth")?.parse().unwrap_or(3),
+            "--max-agents" => cfg.max_agents = value("--max-agents")?.parse().unwrap_or(12),
+            "--goal-attempts" => cfg.goal_attempts = value("--goal-attempts")?.parse().unwrap_or(8),
+            "--no-reflect" => cfg.reflect = false,
+            "-i" | "--interactive" => cfg.interactive = true,
+            "--info" => cfg.info = true,
+            "--pull" => cfg.pull = Some(value("--pull")?),
+            "--goal" => cfg.goal = Some(value("--goal")?),
+            "--daemon" => cfg.daemon = true,
+            "--daemon-once" => {
+                cfg.daemon = true;
+                cfg.daemon_once = true;
+            }
+            "--telegram" => cfg.telegram = true,
+            "--voice" => cfg.voice = true,
+            "--every" => cfg.every = Some(value("--every")?),
+            "--task" => cfg.task = Some(value("--task")?),
+            other if other.starts_with('-') => bail!("opción desconocida: {other} (usa --help)"),
+            other => cfg.prompt.push(other.to_string()),
+        }
+    }
+    Ok(cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interactiva_no_se_come_la_peticion() {
+        let cfg = parse_args(vec!["-i".into(), "hola".into(), "mundo".into()])
+            .expect("argumentos válidos");
+        assert!(cfg.interactive);
+        assert_eq!(cfg.prompt, vec!["hola", "mundo"]);
+    }
+
+    #[test]
+    fn interactiva_es_opcional() {
+        let cfg = parse_args(vec!["--interactive".into()]).expect("argumentos válidos");
+        assert!(cfg.interactive);
+        assert!(cfg.prompt.is_empty());
+        assert!(
+            !parse_args(vec!["hola".into()])
+                .expect("argumentos válidos")
+                .interactive
+        );
+    }
+}

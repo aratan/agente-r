@@ -1,8 +1,10 @@
-//! Patrón **Strategy**: un único contrato (`LlmProvider`) para dos backends locales.
+//! Patrón **Strategy**: un único contrato (`LlmProvider`) para tres backends locales.
 //!
 //! - `Ollama` habla la API nativa `/api/chat` (puerto 11434).
 //! - `LlamaCpp` es un **Adapter** sobre `llama-server`, que expone la API compatible
 //!   con OpenAI `/v1/chat/completions` (puerto 8083).
+//! - `PolyStrata` expone esa misma API compatible con OpenAI (puerto 8081), así que
+//!   reutiliza el adaptador `LlamaCpp`: mismo cable, otro servidor y otro puerto.
 
 use std::time::Duration;
 
@@ -51,10 +53,18 @@ pub trait LlmProvider: Send + Sync {
 pub enum Kind {
     Ollama,
     LlamaCpp,
+    /// PolyStrata (`strata-poly`): servidor local compatible con OpenAI.
+    PolyStrata,
 }
 
 /// Clave de API por defecto del endpoint (llama.cpp `--api-key`).
 pub const DEFAULT_TOKEN_KEY: &str = "123456";
+
+/// Dirección por defecto del motor PolyStrata (`serve/server.py --port`).
+pub const POLYSTRATA_DEFAULT_URL: &str = "http://127.0.0.1:8081";
+
+/// Modelo de referencia de PolyStrata: el que suele estar cargado en el motor.
+pub const POLYSTRATA_DEFAULT_MODEL: &str = "qwen4-35b-a3b-ud-iq2_xs";
 
 #[derive(Debug, Clone)]
 pub struct Backend {
@@ -68,7 +78,7 @@ impl Backend {
     pub fn ollama(url: impl Into<String>) -> Self {
         Self {
             kind: Kind::Ollama,
-            url: url.into().trim_end_matches('/').to_string(),
+            url: url.into().trim().trim_end_matches('/').to_string(),
             token_key: DEFAULT_TOKEN_KEY.to_string(),
         }
     }
@@ -76,7 +86,19 @@ impl Backend {
     pub fn llamacpp(url: impl Into<String>) -> Self {
         Self {
             kind: Kind::LlamaCpp,
-            url: url.into().trim_end_matches('/').to_string(),
+            url: openai_base(url),
+            token_key: DEFAULT_TOKEN_KEY.to_string(),
+        }
+    }
+
+    /// PolyStrata habla el mismo cable OpenAI que llama-server, así que se
+    /// diferencia solo en la URL por defecto y en el modelo de referencia.
+    pub fn polystrata(url: impl Into<String>) -> Self {
+        Self {
+            kind: Kind::PolyStrata,
+            url: openai_base(url),
+            // PolyStrata ignora `Authorization`, pero enviar la clave por defecto
+            // no lo rompe y evita una rama extra si algún día la llegara a pedir.
             token_key: DEFAULT_TOKEN_KEY.to_string(),
         }
     }
@@ -90,7 +112,8 @@ impl Backend {
     pub fn provider(&self, model: &str) -> Box<dyn LlmProvider> {
         match self.kind {
             Kind::Ollama => Box::new(Ollama::new(self.url.clone(), model, self.token_key.clone())),
-            Kind::LlamaCpp => Box::new(LlamaCpp::new(
+            // PolyStrata es compatible con OpenAI: mismo adaptador, otro servidor.
+            Kind::LlamaCpp | Kind::PolyStrata => Box::new(LlamaCpp::new(
                 self.url.clone(),
                 model,
                 self.token_key.clone(),
@@ -102,8 +125,34 @@ impl Backend {
         match self.kind {
             Kind::Ollama => "ollama",
             Kind::LlamaCpp => "llama.cpp",
+            Kind::PolyStrata => "polystrata",
         }
     }
+
+    /// Identificador estable para guardar la sesión (`session.json`).
+    pub fn slug(&self) -> &'static str {
+        match self.kind {
+            Kind::Ollama => "ollama",
+            Kind::LlamaCpp => "llamacpp",
+            Kind::PolyStrata => "polystrata",
+        }
+    }
+
+    /// Modelo de referencia cuando el usuario no pide ninguno.
+    pub fn default_model(&self) -> Option<&'static str> {
+        match self.kind {
+            Kind::PolyStrata => Some(POLYSTRATA_DEFAULT_MODEL),
+            Kind::Ollama | Kind::LlamaCpp => None,
+        }
+    }
+}
+
+/// Normaliza la base de un servidor OpenAI-compatible: sin barra final y sin
+/// duplicar el `/v1` que el adaptador añade por su cuenta.
+fn openai_base(url: impl Into<String>) -> String {
+    let url = url.into();
+    let base = url.trim().trim_end_matches('/');
+    base.strip_suffix("/v1").unwrap_or(base).to_string()
 }
 
 /// Proveedor de embeddings (solo Ollama): permite RAG semántico.
@@ -370,7 +419,16 @@ impl LlmProvider for LlamaCpp {
             body["tools"] = wrap_tools(tools);
         }
         let url = format!("{}/v1/chat/completions", self.base);
-        let v = post_json(&self.http, &url, &body, Some(&self.token_key))?;
+        let v = match post_json(&self.http, &url, &body, Some(&self.token_key)) {
+            Ok(v) => v,
+            // llama-swap corta la conexión mientras cambia de modelo; un
+            // reintento tras la recarga evita perder el turno.
+            Err(err) if transient(&err) => {
+                std::thread::sleep(Duration::from_millis(800));
+                post_json(&self.http, &url, &body, Some(&self.token_key))?
+            }
+            Err(err) => return Err(err),
+        };
         if let Some(err) = v["error"]["message"].as_str() {
             bail!("llama.cpp: {}", head(err, 400));
         }
@@ -380,6 +438,21 @@ impl LlmProvider for LlamaCpp {
             calls: parse_calls(&message["tool_calls"], |i| format!("call_{i}")),
         })
     }
+}
+
+/// Fallo pasajero de llama-swap al cargar o cambiar de modelo.
+fn transient(err: &anyhow::Error) -> bool {
+    let text = format!("{err:#}");
+    [
+        "proxy error",
+        "Failed to read connection",
+        "server is shutting down",
+        "HTTP 502",
+        "HTTP 503",
+        "HTTP 504",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
 }
 
 fn parse_calls(list: &Value, fallback_id: impl Fn(usize) -> String) -> Vec<ToolCall> {
@@ -418,6 +491,31 @@ mod tests {
     }
 
     #[test]
+    fn la_url_de_llamacpp_acepta_la_raiz_v1() {
+        for url in [
+            "http://host:8083",
+            "http://host:8083/",
+            "http://host:8083/v1",
+            "http://host:8083/v1/",
+        ] {
+            assert_eq!(Backend::llamacpp(url).url, "http://host:8083", "{url}");
+        }
+    }
+
+    #[test]
+    fn distingue_el_fallo_pasajero_de_llama_swap() {
+        assert!(transient(&anyhow::anyhow!(
+            "http://x/v1/chat/completions respondió HTTP 500: proxy error: Failed to read connection"
+        )));
+        assert!(transient(&anyhow::anyhow!(
+            "HTTP 503: server is shutting down"
+        )));
+        assert!(!transient(&anyhow::anyhow!(
+            "HTTP 400: model 'x' not found"
+        )));
+    }
+
+    #[test]
     fn argumentos_string_y_objeto_se_normalizan() {
         assert_eq!(args_of(&json!("{\"a\":1}")), json!({"a": 1}));
         assert_eq!(args_of(&json!({"b": 2})), json!({"b": 2}));
@@ -433,5 +531,29 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].id, "call_0");
         assert_eq!(calls[0].args["command"], "ls");
+    }
+
+    #[test]
+    fn polystrata_normaliza_la_url_como_llamacpp() {
+        for url in [
+            "http://host:8081",
+            "http://host:8081/",
+            "http://host:8081/v1",
+            "http://host:8081/v1/",
+        ] {
+            assert_eq!(Backend::polystrata(url).url, "http://host:8081", "{url}");
+        }
+    }
+
+    #[test]
+    fn polystrata_tiene_slug_propio_y_modelo_de_referencia() {
+        let backend = Backend::polystrata(POLYSTRATA_DEFAULT_URL);
+        assert_eq!(backend.label(), "polystrata");
+        assert_eq!(backend.slug(), "polystrata");
+        assert_eq!(backend.kind, Kind::PolyStrata);
+        assert_eq!(backend.default_model(), Some(POLYSTRATA_DEFAULT_MODEL));
+        // El resto de backends no impone modelo: se eligen por hardware.
+        assert_eq!(Backend::ollama("http://h:11434").default_model(), None);
+        assert_eq!(Backend::llamacpp("http://h:8083").default_model(), None);
     }
 }
