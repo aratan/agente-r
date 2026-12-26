@@ -1,6 +1,6 @@
-//! Autoextensión: el agente crea sus propias **tools** (scripts Python),
-//! **skills** (procedimientos en Markdown) y **servidores MCP** (Python, JSON-RPC
-//! por stdio), y los usa sin recompilar.
+//! Autoextensión: el agente crea sus propias **tools** (scripts Python) y
+//! **skills** (procedimientos en Markdown), y las usa sin recompilar. Los
+//! servidores MCP viven en `crate::mcp`.
 //!
 //! Todo vive en `.agent/` y es texto legible: se puede revisar, versionar y
 //! borrar a mano. Las tools Python reciben los argumentos como JSON por stdin y
@@ -28,7 +28,7 @@ pub fn mcp_dir(root: &Path) -> PathBuf {
     root.join(".agent").join("mcp")
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 40
         && name
@@ -43,7 +43,7 @@ fn default_schema() -> Value {
     json!({"type": "object", "properties": {}})
 }
 
-fn python() -> &'static str {
+pub(crate) fn python() -> &'static str {
     if Path::new("/usr/bin/python3").exists() {
         "python3"
     } else {
@@ -439,320 +439,6 @@ pub fn skills_index(root: &Path) -> String {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Servidores MCP (Python, JSON-RPC por stdio)
-// ---------------------------------------------------------------------------
-
-const MCP_CLIENT: &str = r#"#!/usr/bin/env python3
-"""Cliente MCP mínimo: initialize + una llamada, y termina."""
-import json, subprocess, sys
-
-server, method = sys.argv[1], sys.argv[2]
-params = json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
-
-proc = subprocess.Popen([sys.executable, server], stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-
-def send(obj):
-    proc.stdin.write(json.dumps(obj) + "\n")
-    proc.stdin.flush()
-
-def read():
-    while True:
-        line = proc.stdout.readline()
-        if not line:
-            err = proc.stderr.read()[:500]
-            raise SystemExit("servidor MCP cerró la conexión: " + err)
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            return json.loads(line)
-        except json.JSONDecodeError:
-            continue
-
-try:
-    send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-          "params": {"protocolVersion": "2024-11-05", "capabilities": {},
-                     "clientInfo": {"name": "local-agent", "version": "0.2"}}})
-    read()
-    send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
-    send({"jsonrpc": "2.0", "id": 2, "method": method, "params": params})
-    while True:
-        msg = read()
-        if msg.get("id") == 2:
-            print(json.dumps(msg, ensure_ascii=False))
-            break
-finally:
-    proc.terminate()
-"#;
-
-const MCP_SCAFFOLD: &str = r#"#!/usr/bin/env python3
-"""Servidor MCP mínimo (stdio). Edita TOOLS para añadir capacidades.
-
-Protocolo: JSON-RPC 2.0 por líneas. Métodos: initialize, tools/list, tools/call.
-"""
-import json, sys
-
-TOOLS = [
-    {
-        "name": "echo",
-        "description": "Devuelve el texto recibido (ejemplo).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"text": {"type": "string"}},
-            "required": ["text"],
-        },
-    }
-]
-
-def call(name, args):
-    if name == "echo":
-        return {"content": [{"type": "text", "text": str(args.get("text", ""))}]}
-    raise ValueError("herramienta desconocida: " + name)
-
-def handle(msg):
-    method = msg.get("method")
-    if method == "initialize":
-        return {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
-                "serverInfo": {"name": "custom", "version": "0.1"}}
-    if method == "tools/list":
-        return {"tools": TOOLS}
-    if method == "tools/call":
-        params = msg.get("params") or {}
-        return call(params.get("name"), params.get("arguments") or {})
-    raise ValueError("método no soportado: " + str(method))
-
-for line in sys.stdin:
-    line = line.strip()
-    if not line:
-        continue
-    try:
-        msg = json.loads(line)
-    except json.JSONDecodeError:
-        continue
-    if "id" not in msg:
-        continue
-    try:
-        result = handle(msg)
-        reply = {"jsonrpc": "2.0", "id": msg["id"], "result": result}
-    except Exception as exc:  # noqa: BLE001
-        reply = {"jsonrpc": "2.0", "id": msg["id"],
-                 "error": {"code": -32000, "message": str(exc)}}
-    print(json.dumps(reply, ensure_ascii=False), flush=True)
-"#;
-
-fn write_client(root: &Path) -> Result<PathBuf> {
-    let dir = mcp_dir(root);
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("client.py");
-    if !path.exists() {
-        std::fs::write(&path, MCP_CLIENT)?;
-    }
-    Ok(path)
-}
-
-fn mcp_request(root: &Path, server: &str, method: &str, params: Value) -> Result<Value> {
-    let client = write_client(root)?;
-    let server_path = mcp_dir(root).join(if server.ends_with(".py") {
-        server.to_string()
-    } else {
-        format!("{server}.py")
-    });
-    if !server_path.is_file() {
-        bail!("no existe el servidor MCP '{}'", server_path.display());
-    }
-    let output = Command::new("timeout")
-        .args(["25", python()])
-        .arg(&client)
-        .arg(&server_path)
-        .arg(method)
-        .arg(params.to_string())
-        .output()
-        .context("no se pudo ejecutar el cliente MCP")?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !output.status.success() {
-        bail!(
-            "el servidor MCP falló: {}",
-            if stderr.trim().is_empty() {
-                stdout.trim().to_string()
-            } else {
-                stderr.trim().to_string()
-            }
-        );
-    }
-    let value: Value = serde_json::from_str(stdout.trim())
-        .with_context(|| format!("respuesta MCP no-JSON: {}", stdout.trim()))?;
-    if !value["error"].is_null() {
-        bail!("MCP: {}", value["error"]);
-    }
-    Ok(value["result"].clone())
-}
-
-pub struct McpCreateTool {
-    pub ws: Workspace,
-}
-
-impl Tool for McpCreateTool {
-    fn name(&self) -> &str {
-        "mcp_create"
-    }
-    fn description(&self) -> &str {
-        "Crea un servidor MCP en Python (.agent/mcp). Sin `code` genera una plantilla con la tool 'echo'."
-    }
-    fn parameters(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "name": {"type": "string"},
-                "code": {"type": "string", "description": "Código del servidor (opcional)"}
-            },
-            "required": ["name"]
-        })
-    }
-    fn run(&self, args: &Value) -> Result<String> {
-        let name = args["name"].as_str().unwrap_or("").trim();
-        if !valid_name(name) {
-            bail!("nombre inválido: usa snake_case");
-        }
-        let dir = mcp_dir(self.ws.root());
-        std::fs::create_dir_all(&dir)?;
-        let path = dir.join(format!("{name}.py"));
-        if path.exists() {
-            bail!("ya existe el servidor MCP '{name}'");
-        }
-        let code = args["code"]
-            .as_str()
-            .filter(|c| !c.trim().is_empty())
-            .unwrap_or(MCP_SCAFFOLD);
-        std::fs::write(&path, code)?;
-        // Prueba real: handshake + tools/list.
-        match mcp_request(self.ws.root(), name, "tools/list", json!({})) {
-            Ok(value) => {
-                let count = value["tools"].as_array().map(|a| a.len()).unwrap_or(0);
-                Ok(format!(
-                    "servidor MCP '{name}' creado y verificado ({count} tool(s)) en {}",
-                    path.display()
-                ))
-            }
-            Err(err) => {
-                let _ = std::fs::remove_file(&path);
-                Err(err.context("el servidor MCP no pasó el handshake"))
-            }
-        }
-    }
-}
-
-pub struct McpServersTool {
-    pub ws: Workspace,
-}
-
-impl Tool for McpServersTool {
-    fn name(&self) -> &str {
-        "mcp_servers"
-    }
-    fn description(&self) -> &str {
-        "Lista los servidores MCP disponibles en .agent/mcp."
-    }
-    fn parameters(&self) -> Value {
-        json!({"type": "object", "properties": {}})
-    }
-    fn run(&self, _args: &Value) -> Result<String> {
-        let dir = mcp_dir(self.ws.root());
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return Ok("No hay servidores MCP (crea uno con mcp_create).".into());
-        };
-        let mut names: Vec<String> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.extension().map(|e| e == "py").unwrap_or(false)
-                    && p.file_name().map(|n| n != "client.py").unwrap_or(false)
-            })
-            .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
-            .collect();
-        names.sort();
-        if names.is_empty() {
-            return Ok("No hay servidores MCP (crea uno con mcp_create).".into());
-        }
-        Ok(names.join("\n"))
-    }
-}
-
-pub struct McpToolsTool {
-    pub ws: Workspace,
-}
-
-impl Tool for McpToolsTool {
-    fn name(&self) -> &str {
-        "mcp_tools"
-    }
-    fn description(&self) -> &str {
-        "Lista las herramientas que expone un servidor MCP."
-    }
-    fn parameters(&self) -> Value {
-        json!({"type": "object", "properties": {"server": {"type": "string"}}, "required": ["server"]})
-    }
-    fn run(&self, args: &Value) -> Result<String> {
-        let server = args["server"].as_str().unwrap_or("").trim();
-        let value = mcp_request(self.ws.root(), server, "tools/list", json!({}))?;
-        let Some(tools) = value["tools"].as_array() else {
-            return Ok(format!("{server}: sin herramientas"));
-        };
-        let mut out = String::new();
-        for tool in tools {
-            out.push_str(&format!(
-                "- {}: {}\n",
-                tool["name"].as_str().unwrap_or("?"),
-                tool["description"].as_str().unwrap_or("")
-            ));
-        }
-        Ok(out)
-    }
-}
-
-pub struct McpCallTool {
-    pub ws: Workspace,
-}
-
-impl Tool for McpCallTool {
-    fn name(&self) -> &str {
-        "mcp_call"
-    }
-    fn description(&self) -> &str {
-        "Llama a una herramienta de un servidor MCP propio."
-    }
-    fn parameters(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "server": {"type": "string"},
-                "tool": {"type": "string"},
-                "arguments": {"type": "object"}
-            },
-            "required": ["server", "tool"]
-        })
-    }
-    fn run(&self, args: &Value) -> Result<String> {
-        let server = args["server"].as_str().unwrap_or("").trim();
-        let tool = args["tool"].as_str().unwrap_or("").trim();
-        if tool.is_empty() {
-            bail!("falta `tool`");
-        }
-        let arguments = match &args["arguments"] {
-            Value::Object(_) => args["arguments"].clone(),
-            _ => json!({}),
-        };
-        let value = mcp_request(
-            self.ws.root(),
-            server,
-            "tools/call",
-            json!({"name": tool, "arguments": arguments}),
-        )?;
-        Ok(value.to_string())
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -811,10 +497,10 @@ mod tests {
             return;
         }
         let ws = crate::workspace_for_tests("ext-mcp");
-        let create = McpCreateTool { ws: ws.clone() };
+        let create = crate::mcp::McpCreateTool { ws: ws.clone() };
         let message = create.run(&json!({"name": "demo"})).unwrap();
         assert!(message.contains("1 tool"), "{message}");
-        let call = McpCallTool { ws: ws.clone() };
+        let call = crate::mcp::McpCallTool { ws: ws.clone() };
         let out = call
             .run(&json!({"server": "demo", "tool": "echo", "arguments": {"text": "hola"}}))
             .unwrap();

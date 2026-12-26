@@ -11,6 +11,7 @@ mod ext;
 mod goals;
 mod hardware;
 mod info;
+mod mcp;
 mod media;
 mod memory;
 mod models;

@@ -15,9 +15,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use crate::browser::Browser;
-use crate::ext::{self, McpCallTool, McpCreateTool, McpServersTool, McpToolsTool};
+use crate::ext;
 use crate::ext::{SkillCreateTool, SkillListTool, SkillReadTool};
 use crate::ext::{ToolCreateTool, ToolListTool, ToolRemoveTool};
+use crate::mcp::{McpAddTool, McpCallTool, McpCreateTool, McpServersTool, McpToolsTool};
 use crate::media::{GuiTool, MailTool, MediaTool, TelegramTool, VoiceTool};
 use crate::memory::Memory;
 use crate::models::{Downloads, MAX_DOWNLOADS, Role};
@@ -246,6 +247,7 @@ impl ToolRegistry {
             reg.add(ToolRemoveTool { ws: ws.clone() });
             reg.add(SkillCreateTool { ws: ws.clone() });
             reg.add(McpCreateTool { ws: ws.clone() });
+            reg.add(McpAddTool { ws: ws.clone() });
         }
         // Herramientas creadas por el propio agente (Python).
         for meta in ext::load_python_tools(ws.root()) {

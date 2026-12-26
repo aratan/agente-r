@@ -243,9 +243,19 @@ El diario causal conserva hasta 200 fallos con fingerprint, categoría, síntoma
   `tool_list`, `tool_remove`.
 - **Skills**: `skill_create` guarda procedimientos en `.agent/skills/<name>.md` con su
   condición de uso; `skill_list`, `skill_read`. Aparecen en el prompt automáticamente.
-- **MCP**: `mcp_create` genera un servidor MCP en Python (JSON-RPC por stdio) o instala el
-  código dado, lo arranca y verifica el `initialize` + `tools/list`. `mcp_servers`,
-  `mcp_tools`, `mcp_call`.
+- **MCP**: dos transportes. `mcp_add` conecta un servidor **stdio** (`command`,
+  `args`, `env`) o **remoto** (`url`, `headers`) y lo guarda en `.agent/mcp.json`;
+  `mcp_create` genera un servidor MCP en Python o instala el código dado, lo arranca
+  y verifica el `initialize` + `tools/list`. `mcp_servers`, `mcp_tools`, `mcp_call`.
+  Los `.py` de `.agent/mcp` siguen funcionando como servidores stdio. Un proceso por
+  llamada, con timeout de 30 s; el remoto usa Streamable HTTP (JSON o SSE).
+
+  ```json
+  { "servers": {
+      "files":  { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] },
+      "remoto": { "url": "https://ejemplo.com/mcp", "headers": { "Authorization": "Bearer ..." } }
+  } }
+  ```
 
 ### Sistema
 | Área | Herramienta | Requisitos |
@@ -291,7 +301,11 @@ tabla separa las cuatro capas por lo que hacen, no por directorios.
 | `orchestra/slots.rs` | reserva de huecos y presupuesto | Pool |
 | `orchestra/spawn.rs` | crear y ejecutar un subagente | Spawn |
 | `tools.rs` | `Tool` + registro por rol | Command + Registry |
-| `ext.rs` | tools Python, skills, MCP | Plugin (stdin→stdout) |
+| `ext.rs` | tools Python y skills | Plugin (stdin→stdout) |
+| `mcp/mod.rs` | config `.agent/mcp.json` y despacho por transporte | Ports |
+| `mcp/stdio.rs` | servidor local por stdin/stdout | Adapter |
+| `mcp/remote.rs` | Streamable HTTP (JSON o SSE) | Adapter |
+| `mcp/tools.rs`, `mcp/manage.rs` | tools MCP: usar y dar de alta | Command |
 
 ### Proveedores y modelos
 
