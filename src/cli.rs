@@ -43,7 +43,8 @@ ENTORNO
   TELEGRAM_BOT_TOKEN, AGENT_PIPER_MODEL, AGENT_WHISPER_MODEL
 
 TUI (--tui): Enter envía · PgUp/PgDn desplazan el historial · Ctrl+W borra
-      palabra · Ctrl+U limpia la línea · Ctrl+C/Ctrl+D salen · /log actividad
+      palabra · Ctrl+U limpia la línea · Ctrl+B panel · Ctrl+R relee recursos
+      /proyecto <nombre> · /music <url|stop> · /opciones · /log · Ctrl+C sale
 
 REPL: /help · /goal <texto> · /goal-resolve <id> <applied|not-applied> <evidencia>
       /model <nombre> · /models · /provider <backend|nombre> [url] [token-key]
@@ -88,6 +89,8 @@ pub(crate) struct Config {
     pub(crate) every: Option<String>,
     pub(crate) task: Option<String>,
     pub(crate) prompt: Vec<String>,
+    /// Claves de opción escritas como flag: mandan sobre `.agent/options.json`.
+    pub(crate) provided: Vec<String>,
 }
 
 impl Default for Config {
@@ -115,6 +118,7 @@ impl Default for Config {
             every: None,
             task: None,
             prompt: Vec::new(),
+            provided: Vec::new(),
         }
     }
 }
@@ -142,13 +146,31 @@ pub(crate) fn parse_args(args: Vec<String>) -> Result<Config> {
                 cfg.provider_set = true;
             }
             "-m" | "--model" => cfg.model = Some(value("--model")?),
-            "--token-key" => cfg.token_key = Some(value("--token-key")?),
+            "--token-key" => {
+                cfg.token_key = Some(value("--token-key")?);
+                cfg.provided.push("token-key".into());
+            }
             "-w" | "--workspace" => cfg.workspace = PathBuf::from(value("--workspace")?),
-            "--max-steps" => cfg.max_steps = value("--max-steps")?.parse().unwrap_or(15),
-            "--max-depth" => cfg.max_depth = value("--max-depth")?.parse().unwrap_or(3),
-            "--max-agents" => cfg.max_agents = value("--max-agents")?.parse().unwrap_or(12),
-            "--goal-attempts" => cfg.goal_attempts = value("--goal-attempts")?.parse().unwrap_or(8),
-            "--no-reflect" => cfg.reflect = false,
+            "--max-steps" => {
+                cfg.max_steps = value("--max-steps")?.parse().unwrap_or(15);
+                cfg.provided.push("max-steps".into());
+            }
+            "--max-depth" => {
+                cfg.max_depth = value("--max-depth")?.parse().unwrap_or(3);
+                cfg.provided.push("max-depth".into());
+            }
+            "--max-agents" => {
+                cfg.max_agents = value("--max-agents")?.parse().unwrap_or(12);
+                cfg.provided.push("max-agents".into());
+            }
+            "--goal-attempts" => {
+                cfg.goal_attempts = value("--goal-attempts")?.parse().unwrap_or(8);
+                cfg.provided.push("goal-attempts".into());
+            }
+            "--no-reflect" => {
+                cfg.reflect = false;
+                cfg.provided.push("reflect".into());
+            }
             "-i" | "--interactive" => cfg.interactive = true,
             "--info" => cfg.info = true,
             "--pull" => cfg.pull = Some(value("--pull")?),

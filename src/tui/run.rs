@@ -18,7 +18,9 @@ use crate::agent::Agent;
 use crate::orchestra::Orchestra;
 use crate::tui::control::{self, Control};
 use crate::tui::panel::Snapshot;
+use crate::tui::music::Player;
 use crate::tui::state::{ActivityLog, App, Job, Msg};
+use crate::tui::stats::Stats;
 use crate::tui::{render, stderr, worker};
 
 /// Espera entre sondeos de eventos para vaciar el canal de mensajes.
@@ -55,20 +57,26 @@ pub fn run(
 
     let mut terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    // Música: su hilo avisa por el mismo canal que el worker.
+    let music = Player::new(msg_tx.clone());
     // El stderr del agente y del worker se pinta como actividad de la franja.
     let capture = stderr::capture(msg_tx);
     let activity: ActivityLog = Arc::new(Mutex::new(VecDeque::new()));
     let mut app = App::new(backend_label, &model);
     app.panel = snapshot;
+    app.stats = Stats::open(&root);
     let mut ctx = Control {
         jobs: job_tx,
         activity,
         chat: (80, 20),
         root,
+        music: Some(music),
     };
 
     let result = drive(&mut terminal, &mut app, &mut ctx, &msg_rx);
 
+    // Los totales del proyecto se guardan al salir, pase lo que pase.
+    app.stats.save_quiet();
     drop(capture);
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
@@ -86,6 +94,8 @@ fn drive(
         while let Ok(msg) = msg_rx.try_recv() {
             control::apply_msg(app, msg, &ctx.activity);
         }
+        // Tiempo trabajado: solo suma mientras hay trabajo en vuelo.
+        app.stats.tick(app.busy());
         if app.quit {
             break;
         }

@@ -151,6 +151,8 @@ pub struct App {
     pub panel: crate::tui::panel::Snapshot,
     /// El panel de recursos está visible (Ctrl+B lo alterna).
     pub show_panel: bool,
+    /// Contadores de la sesión: tokens, tiempo y sueldo.
+    pub stats: crate::tui::stats::Stats,
 }
 
 impl App {
@@ -171,6 +173,7 @@ impl App {
             log: None,
             panel: crate::tui::panel::Snapshot::default(),
             show_panel: true,
+            stats: crate::tui::stats::Stats::default(),
         }
     }
 

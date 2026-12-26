@@ -16,6 +16,7 @@ mod media;
 mod memory;
 mod models;
 mod orchestra;
+mod options;
 mod profiles;
 mod provider;
 mod repl;
@@ -58,6 +59,8 @@ fn run() -> Result<()> {
     let mut cfg = cli::parse_args(std::env::args().skip(1).collect())?;
 
     let workspace = Workspace::new(&cfg.workspace)?;
+    // Lo guardado desde el TUI (`/max-steps 20`) cuenta salvo flag explícito.
+    options::apply(&mut cfg, workspace.root());
     let (backend, models) = startup::connect(&mut cfg, workspace.root())?;
 
     let specs = Specs::detect();

@@ -9,10 +9,12 @@
 mod commands;
 mod control;
 mod input;
+mod music;
 mod panel;
 mod render;
 mod run;
 mod state;
+mod stats;
 mod stderr;
 mod worker;
 

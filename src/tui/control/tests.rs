@@ -19,6 +19,7 @@ fn ctx() -> (Control, mpsc::Receiver<Job>) {
             activity: Arc::new(Mutex::new(VecDeque::new())),
             chat: (40, 10),
             root: std::path::PathBuf::from("."),
+            music: None,
         },
         rx,
     )
@@ -258,6 +259,7 @@ fn canal_cerrado_da_error_en_el_historial_y_sale() {
         activity: Arc::new(Mutex::new(VecDeque::new())),
         chat: (40, 10),
         root: std::path::PathBuf::from("."),
+        music: None,
     };
     let mut app = App::new("ollama", "llama3");
     type_line(&mut app, "hola");

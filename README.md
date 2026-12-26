@@ -120,10 +120,19 @@ Una opción desconocida es un error: el proceso no adivina.
 
 ### TUI (`--tui`)
 
-Tres ventanas con borde en la misma pantalla: **Conversación** (historial con
-scroll), **Entrada** (la línea que escribes) y **Recursos** (MCP cargados con su
-transporte, skills y tareas de la agenda). El panel de recursos se oculta en
-terminales de menos de 88 columnas.
+Tres ventanas con borde de color en la misma pantalla: **Conversación**
+(naranja, historial con scroll), **Entrada** (verde, la línea que escribes) y
+**Recursos** (azul, MCP cargados con su transporte, skills y tareas de la agenda).
+El panel de recursos se oculta en terminales de menos de 92 columnas.
+
+La columna derecha muestra además los contadores de la sesión: **tokens
+estimados**, **tiempo trabajando** y **sueldo** a 100 €/hora. Con
+`/proyecto <nombre>` el tiempo y los tokens se acumulan en ese proyecto (se
+guardan en `.agent/projects.json` y el total se valora igual).
+
+El tamaño de letra no lo fija el programa: TUI ocupa la terminal completa, así
+que se cambia con el zoom de la terminal (`Ctrl++`/`Ctrl+-` en la mayoría, o
+`Ctrl` + rueda) hasta que la letra mida unos 18 px.
 
 | Tecla | Acción |
 |---|---|
@@ -133,7 +142,15 @@ terminales de menos de 88 columnas.
 | `Ctrl+B` | muestra u oculta el panel de recursos |
 | `Ctrl+R` | relee MCP, skills y agenda del disco |
 | `/log` | actividad reciente (Esc cierra) |
+| `/proyecto <nombre>` | activa el proyecto de tiempo y sueldo |
+| `/music <url|fichero>` | música de fondo (mp3, ogg, flac, wav); `/music stop` la para |
+| `/opciones` | opciones guardadas para el próximo arranque |
 | `Ctrl+C` / `Ctrl+D` | salen |
+
+Las opciones del binario se pueden fijar desde el TUI: `/max-steps N`,
+`/max-depth N`, `/max-agents N`, `/goal-attempts N`, `/reflect on|off` y
+`/token-key <clave>`. Se guardan en `.agent/options.json` y valen al reiniciar;
+un flag de la línea de comandos sigue mandando sobre lo guardado.
 
 ## Reglas de proyecto
 

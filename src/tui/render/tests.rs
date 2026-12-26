@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::tui::state::Entry;
+
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
@@ -120,14 +121,40 @@ fn el_panel_de_recursos_muestra_mcp_y_skills() {
         ("MCP".to_string(), vec!["shell · http".to_string()]),
         ("Skills".to_string(), vec!["revisar_pr".to_string()]),
     ];
-    let rows = draw(&app, 110, 16);
+    let rows = draw(&app, 110, 24);
     let joined = rows.join("\n");
     assert!(joined.contains("Recursos"), "{joined}");
     assert!(joined.contains("shell · http"), "{joined}");
     assert!(joined.contains("revisar_pr"), "{joined}");
     // Con Ctrl+B (show_panel=false) el panel desaparece.
     app.show_panel = false;
-    assert!(!draw(&app, 110, 16).join("\n").contains("shell · http"));
+    assert!(!draw(&app, 110, 24).join("\n").contains("shell · http"));
+}
+
+#[test]
+fn cada_ventana_tiene_su_color_de_borde() {
+    let app = App::new("ollama", "llama3");
+    let mut terminal = Terminal::new(TestBackend::new(120, 16)).expect("backend de prueba");
+    let frame = terminal
+        .draw(|f| render(&app, f.area(), f.buffer_mut()))
+        .expect("dibujar");
+    let buffer = frame.buffer;
+    // Esquina superior izquierda de cada bloque.
+    assert_eq!(buffer[(0, 1)].fg, CHAT_BORDER);
+    assert_eq!(buffer[(0, 12)].fg, INPUT_BORDER);
+    assert_eq!(buffer[(82, 1)].fg, PANEL_BORDER);
+}
+
+#[test]
+fn la_columna_derecha_muestra_tokens_tiempo_y_sueldo() {
+    let mut app = App::new("ollama", "llama3");
+    app.stats.session.add_secs(3600.0);
+    app.stats.session.add_tokens(1500);
+    let rows = draw(&app, 120, 16);
+    let joined = rows.join("\n");
+    assert!(joined.contains("Tokens: 1.5k"), "{joined}");
+    assert!(joined.contains("Tiempo: 1h 00m"), "{joined}");
+    assert!(joined.contains("Sueldo: 100,00 €"), "{joined}");
 }
 
 #[test]
@@ -146,11 +173,29 @@ fn el_overlay_de_log_lista_las_lineas() {
 }
 
 #[test]
+fn el_proyecto_activo_aparece_en_la_columna() {
+    let mut app = App::new("ollama", "llama3");
+    app.stats.select("obra");
+    app.stats.session.add_secs(1800.0);
+    app.stats.session.add_tokens(10);
+    assert!(
+        app.stats.select("obra").contains("obra"),
+        "el aviso nombra el proyecto"
+    );
+    let rows = draw(&app, 120, 18);
+    let joined = rows.join("\n");
+    assert!(joined.contains("Proyecto: obra"), "{joined}");
+    // El total del proyecto se cuenta aparte del de la sesión.
+    assert!(joined.contains("Total proy."), "{joined}");
+}
+
+#[test]
 fn el_wrap_recorta_las_palabras_muy_largas() {
-    let wrapped = wrap("aaaaaaaaaa", 3);
+    let wrapped = lines::wrap("aaaaaaaaaa", 3);
     assert_eq!(wrapped, vec!["aaa", "aaa", "aaa", "a"]);
     // Con texto más corto que el ancho, una sola línea.
-    assert_eq!(wrap("hola", 10), vec!["hola"]);
+    assert_eq!(lines::wrap("hola", 10), vec!["hola"]);
     // Texto vacío: sin líneas.
-    assert!(wrap("", 10).is_empty());
+    assert!(lines::wrap("", 10).is_empty());
 }
+

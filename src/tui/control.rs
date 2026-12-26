@@ -25,6 +25,8 @@ pub struct Control {
     pub chat: (u16, u16),
     /// Raíz del workspace: de ahí se leen MCP, skills y agenda (Ctrl+R).
     pub root: PathBuf,
+    /// Hilo de música (`/music`); `None` en las pruebas sin audio.
+    pub music: Option<crate::tui::music::Player>,
 }
 
 /// Lista de comandos del TUI para `/help`.
@@ -41,6 +43,11 @@ pub const HELP: &str = "\
 /provider ... cambia de proveedor: list, test [nombre], save <nombre>,
              <nombre> o <tipo> <url> [token-key]
 /goal <texto> persigue una meta con lote
+/proyecto <nombre> activa un proyecto (tiempo y sueldo acumulados)
+/music <url> música de fondo · /music stop la para
+/opciones opciones del binario guardadas para el próximo arranque
+/max-steps N · /max-depth N · /max-agents N · /goal-attempts N
+/reflect on|off · /token-key <clave>
 /log actividad reciente (Esc cierra)";
 
 /// Aplica una tecla del usuario: edición, navegación, comandos o salir.
@@ -94,11 +101,23 @@ pub fn apply_msg(app: &mut App, msg: Msg, activity: &ActivityLog) {
             push_activity(activity, line.clone());
             app.activity = line;
         }
-        Msg::Info(text) => app.push(Entry::system(text)),
-        Msg::Reply(text) => app.push(Entry::assistant(text)),
+        Msg::Info(text) => {
+            // El hilo de música avisa aquí: la columna derecha lo refleja.
+            if let Some(state) = text.strip_prefix("música: ") {
+                app.stats.music = state.to_string();
+            }
+            app.push(Entry::system(text));
+        }
+        Msg::Reply(text) => {
+            app.stats.add_text(&text);
+            app.push(Entry::assistant(text));
+        }
         Msg::Error(text) => app.push(Entry::error(text)),
         Msg::ModelChanged(model) => app.model = model,
-        Msg::Done => app.pending = app.pending.saturating_sub(1),
+        Msg::Done => {
+            app.pending = app.pending.saturating_sub(1);
+            app.stats.save_quiet();
+        }
         Msg::WorkerStopped => app.quit = true,
     }
 }
@@ -112,6 +131,7 @@ fn submit(app: &mut App, ctx: &Control) {
     }
     match classify(&text) {
         Command::Turn(line) => {
+            app.stats.add_text(&line);
             app.push(Entry::user(line.clone()));
             dispatch(app, ctx, Job::Turn(line));
         }
@@ -127,9 +147,85 @@ fn submit(app: &mut App, ctx: &Control) {
         Command::Provider(rest) => dispatch(app, ctx, Job::Provider(rest)),
         Command::Goal(text) => dispatch(app, ctx, Job::Goal(text)),
         Command::Log => app.log = Some(activity_lines(&ctx.activity)),
+        Command::Project(name) => project(app, &name),
+        Command::Music(arg) => music(app, ctx, &arg),
+        Command::Options(rest) => options(app, ctx, &rest),
         Command::Unknown(cmd) => app.push(Entry::error(format!(
             "comando desconocido: {cmd} · /help lista los comandos"
         ))),
+    }
+}
+
+/// `/proyecto <nombre>`: activa el proyecto o muestra los totales.
+fn project(app: &mut App, name: &str) {
+    if name.trim().is_empty() {
+        app.push(Entry::system(app.stats.report()));
+        return;
+    }
+    let message = app.stats.select(name);
+    app.stats.save_quiet();
+    app.push(Entry::system(message));
+}
+
+/// `/music <url>` arranca la música; sin argumento o `stop`, la para.
+fn music(app: &mut App, ctx: &Control, arg: &str) {
+    let Some(player) = &ctx.music else {
+        app.push(Entry::error("música no disponible en esta sesión"));
+        return;
+    };
+    let arg = arg.trim();
+    if arg.is_empty() || matches!(arg, "stop" | "parar" | "para") {
+        let _ = player.stop();
+        app.stats.music = "parada".to_string();
+        app.push(Entry::system("música: parada"));
+        return;
+    }
+    match player.play(arg) {
+        Ok(()) => {
+            app.stats.music = format!("cargando {arg}");
+            app.push(Entry::system(format!("música: cargando {arg}")));
+        }
+        Err(err) => app.push(Entry::error(format!("música: {err:#}"))),
+    }
+}
+
+/// `/opciones` lista; `/clave valor` guarda; `/clave` muestra su valor.
+fn options(app: &mut App, ctx: &Control, rest: &str) {
+    let mut parts = rest.split_whitespace();
+    match (parts.next(), parts.next()) {
+        (None, _) => app.push(Entry::system(options_list(&ctx.root))),
+        (Some(key), None) => app.push(Entry::system(options_value(&ctx.root, key))),
+        (Some(key), Some(value)) => match crate::options::save(&ctx.root, key, value) {
+            Ok(message) => app.push(Entry::system(message)),
+            Err(err) => app.push(Entry::error(format!("{err:#}"))),
+        },
+    }
+}
+
+/// Todas las claves con su valor guardado (o el de defecto).
+fn options_list(root: &std::path::Path) -> String {
+    let saved = crate::options::load(root);
+    let mut text = String::from("opciones guardadas (se aplican al reiniciar):\n");
+    for key in crate::options::KEYS {
+        let value = saved
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+            .unwrap_or("(defecto)");
+        text.push_str(&format!("  /{key} = {value}\n"));
+    }
+    text.push_str("uso: /max-steps 20 · /reflect off · /token-key <clave>");
+    text
+}
+
+/// Valor de una sola clave.
+fn options_value(root: &std::path::Path, key: &str) -> String {
+    match crate::options::load(root)
+        .into_iter()
+        .find(|(name, _)| name == key)
+    {
+        Some((_, value)) => format!("/{key} = {value}"),
+        None => format!("/{key} sin guardar (defecto del binario)"),
     }
 }
 

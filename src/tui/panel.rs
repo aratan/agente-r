@@ -7,10 +7,11 @@ use std::path::Path;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Widget};
 
 use crate::scheduler::{self, Scheduler};
+use crate::tui::stats::Stats;
 
 /// Grupos de datos a pintar: título y líneas.
 #[derive(Debug, Clone, Default)]
@@ -44,28 +45,32 @@ impl Snapshot {
         }
     }
 
-    /// Dibuja el bloque con borde y todas las líneas que quepan.
-    pub fn render(&self, area: Rect, buf: &mut Buffer) {
+    /// Dibuja el bloque con borde y todas las líneas que quepan: primero los
+    /// contadores de la sesión y después los grupos de recursos.
+    pub fn render(&self, area: Rect, stats: &Stats, buf: &mut Buffer) {
         let block = Block::default()
             .borders(Borders::ALL)
             .title(" Recursos · Ctrl+B ")
-            .border_style(Style::default().fg(Color::DarkGray));
+            .border_style(Style::default().fg(crate::tui::render::PANEL_BORDER));
         let inner = block.inner(area);
         block.render(area, buf);
         if inner.height == 0 || inner.width == 0 {
             return;
         }
         let width = inner.width as usize;
-        let mut lines: Vec<Line> = Vec::new();
-        for (title, items) in &self.groups {
-            let head = format!("{title} ({})", items.len());
-            lines.push(
-                Line::from(head).style(
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
+        let mut lines: Vec<Line> = vec![head("Sesión")];
+        for (label, value) in stats.rows() {
+            lines.push(Line::from(vec![
+                Span::styled(format!("  {label}: "), Style::default().fg(Color::Gray)),
+                Span::styled(
+                    truncate(&value, width.saturating_sub(label.len() + 4)),
+                    Style::default().fg(Color::White),
                 ),
-            );
+            ]));
+        }
+        lines.push(Line::from(""));
+        for (title, items) in &self.groups {
+            lines.push(head(&format!("{title} ({})", items.len())));
             if items.is_empty() {
                 lines.push(
                     Line::from("  (ninguno)".to_string())
@@ -78,6 +83,15 @@ impl Snapshot {
         }
         Paragraph::new(lines).render(inner, buf);
     }
+}
+
+/// Título de grupo en cian y negrita.
+fn head(text: &str) -> Line<'static> {
+    Line::from(text.to_string()).style(
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    )
 }
 
 fn truncate(text: &str, width: usize) -> String {

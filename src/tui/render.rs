@@ -7,20 +7,30 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Widget};
 
-use crate::tui::state::{App, Entry, Role};
+mod lines;
+
+use self::lines::{chat_rows, truncate};
+use crate::tui::state::{App, Entry};
 
 /// Pista de teclas siempre visible bajo la entrada.
-const HINT: &str = "Enter envía · PgUp/PgDn desplazan · Ctrl+W borra palabra \
-                    · Ctrl+U limpia · Ctrl+B panel · Ctrl+R refresca recursos \
-                    · /log actividad · Ctrl+C sale";
+const HINT: &str = "Enter envía · PgUp/PgDn desplazan · Ctrl+B panel · Ctrl+R \
+                    recursos · /help comandos · /proyecto · /music · /log · \
+                    Ctrl+C sale";
 
 /// Ancho del panel de recursos, y ancho mínimo para mostrarlo.
-const PANEL_WIDTH: u16 = 34;
-const PANEL_MIN_TOTAL: u16 = 88;
+const PANEL_WIDTH: u16 = 38;
+const PANEL_MIN_TOTAL: u16 = 92;
+
+/// Borde naranja de la conversación.
+pub const CHAT_BORDER: Color = Color::Rgb(255, 153, 0);
+/// Borde verde de la entrada.
+pub const INPUT_BORDER: Color = Color::Rgb(0, 200, 83);
+/// Borde azul de la columna de recursos.
+pub const PANEL_BORDER: Color = Color::Rgb(30, 120, 255);
 
 /// Zonas del frame, ya repartidas.
 struct Zones {
@@ -90,7 +100,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
     render_header(app, zones.header, buf);
     render_chat(app, zones.chat, buf);
     if let Some(panel) = zones.panel {
-        app.panel.render(panel, buf);
+        app.panel.render(panel, &app.stats, buf);
     }
     render_status(app, zones.status, buf);
     render_input(app, zones.input, buf);
@@ -117,17 +127,11 @@ fn render_header(app: &App, area: Rect, buf: &mut Buffer) {
     Paragraph::new(line).style(HEADER_STYLE).render(area, buf);
 }
 
-/// Línea del historial ya preparada: texto pintado y su estilo.
-struct Row {
-    text: String,
-    style: Style,
-}
-
 fn render_chat(app: &App, area: Rect, buf: &mut Buffer) {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(" Conversación ")
-        .border_style(Style::default().fg(Color::DarkGray));
+        .border_style(Style::default().fg(CHAT_BORDER));
     let inner = block.inner(area);
     block.render(area, buf);
     if inner.height == 0 || inner.width == 0 {
@@ -168,7 +172,7 @@ fn render_input(app: &App, area: Rect, buf: &mut Buffer) {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(" Entrada ")
-        .border_style(Style::default().fg(Color::Blue));
+        .border_style(Style::default().fg(INPUT_BORDER));
     let inner = block.inner(area);
     block.render(area, buf);
     if inner.height == 0 || inner.width == 0 {
@@ -176,7 +180,7 @@ fn render_input(app: &App, area: Rect, buf: &mut Buffer) {
     }
     let text = input_display(app);
     let line = Line::from(vec![
-        Span::styled("› ", Style::default().fg(Color::Blue)),
+        Span::styled("› ", Style::default().fg(INPUT_BORDER)),
         Span::raw(truncate(&text, inner.width.saturating_sub(2) as usize)),
     ]);
     Paragraph::new(line).render(inner, buf);
@@ -220,75 +224,6 @@ fn input_display(app: &App) -> String {
     out.push('█');
     out.extend_from_slice(&chars[cursor..]);
     out.into_iter().collect()
-}
-
-/// Envuelve `text` en líneas de como máximo `width` caracteres.
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
-    let mut lines: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for word in text.split_whitespace() {
-        let mut chunk: String = word.to_string();
-        // Palabras más largas que la línea: se trocean a la fuerza.
-        while chunk.chars().count() > width {
-            if !current.is_empty() {
-                lines.push(std::mem::take(&mut current));
-            }
-            let head: String = chunk.chars().take(width).collect();
-            chunk = chunk.chars().skip(width).collect();
-            lines.push(head);
-        }
-        if current.is_empty() {
-            current = chunk;
-        } else if current.chars().count() + 1 + chunk.chars().count() <= width {
-            current.push(' ');
-            current.push_str(&chunk);
-        } else {
-            lines.push(std::mem::take(&mut current));
-            current = chunk;
-        }
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    lines
-}
-
-/// Convierte el historial en líneas pintadas con su prefijo y estilo.
-fn chat_rows(entries: &[Entry], width: usize) -> Vec<Row> {
-    let mut rows = Vec::new();
-    for entry in entries {
-        let (prefix, style) = match entry.role {
-            Role::User => (
-                "› ",
-                Style::default()
-                    .fg(Color::Blue)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Role::Assistant => ("", Style::default()),
-            Role::Error => ("✗ ", Style::default().fg(Color::Red)),
-            Role::System => ("ℹ ", Style::default().fg(Color::Cyan)),
-        };
-        let indent = " ".repeat(prefix.chars().count());
-        let content_width = width.saturating_sub(prefix.chars().count()).max(1);
-        for (i, line) in wrap(&entry.text, content_width).iter().enumerate() {
-            let text = if i == 0 {
-                format!("{prefix}{line}")
-            } else {
-                format!("{indent}{line}")
-            };
-            rows.push(Row {
-                text,
-                style: style.clone(),
-            });
-        }
-    }
-    rows
-}
-
-/// Recorta a `width` caracteres; lo que sobre se descarta sin marcar.
-fn truncate(text: &str, width: usize) -> String {
-    text.chars().take(width).collect()
 }
 
 #[cfg(test)]
