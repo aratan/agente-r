@@ -41,8 +41,14 @@ impl Tool for McpAddTool {
         if !valid_name(name) {
             bail!("nombre inválido: usa snake_case");
         }
-        let command = args["command"].as_str().map(str::trim).filter(|c| !c.is_empty());
-        let url = args["url"].as_str().map(str::trim).filter(|u| !u.is_empty());
+        let command = args["command"]
+            .as_str()
+            .map(str::trim)
+            .filter(|c| !c.is_empty());
+        let url = args["url"]
+            .as_str()
+            .map(str::trim)
+            .filter(|u| !u.is_empty());
         match (command, url) {
             (Some(_), Some(_)) => bail!("usa `command` (stdio) o `url` (remoto), no ambos"),
             (None, None) => bail!("falta `command` (stdio) o `url` (remoto)"),
@@ -60,7 +66,10 @@ impl Tool for McpAddTool {
         match request_named(self.ws.root(), name, "tools/list", json!({})) {
             Ok(value) => {
                 let count = value["tools"].as_array().map(|a| a.len()).unwrap_or(0);
-                Ok(format!("servidor MCP '{name}' ({}) conectado: {count} tool(s)", spec.kind()))
+                Ok(format!(
+                    "servidor MCP '{name}' ({}) conectado: {count} tool(s)",
+                    spec.kind()
+                ))
             }
             Err(err) => Ok(format!(
                 "servidor MCP '{name}' guardado en .agent/mcp.json, pero no respondió: {err:#}"

@@ -16,6 +16,7 @@ USO
   local-agent --daemon                 reanuda el objetivo activo y la agenda periódica
   local-agent --telegram               atiende Telegram (TELEGRAM_BOT_TOKEN)
   local-agent --voice                  conversación por micrófono y voz
+  local-agent --tui                    conversación interactiva en TUI (ratatui)
   local-agent --info                   hardware, modelos y estado
   local-agent --pull <modelo>          descarga un modelo (máx. 3 por proyecto)
 
@@ -40,6 +41,9 @@ ENTORNO
   OLLAMA_URL, LLAMACPP_URL, POLYSTRATA_URL, AGENT_TOKEN_KEY, AGENT_EMBED_MODEL,
   AGENT_BROWSER_PORT, AGENT_WEB_MIN_INTERVAL_MS, AGENT_MEMORY_MAX,
   TELEGRAM_BOT_TOKEN, AGENT_PIPER_MODEL, AGENT_WHISPER_MODEL
+
+TUI (--tui): Enter envía · PgUp/PgDn desplazan el historial · Ctrl+W borra
+      palabra · Ctrl+U limpia la línea · Ctrl+C/Ctrl+D salen · /log actividad
 
 REPL: /help · /goal <texto> · /goal-resolve <id> <applied|not-applied> <evidencia>
       /model <nombre> · /models · /provider <backend|nombre> [url] [token-key]
@@ -79,6 +83,8 @@ pub(crate) struct Config {
     pub(crate) daemon_once: bool,
     pub(crate) telegram: bool,
     pub(crate) voice: bool,
+    /// `--tui`: conversación interactiva en TUI (ratatui).
+    pub(crate) tui: bool,
     pub(crate) every: Option<String>,
     pub(crate) task: Option<String>,
     pub(crate) prompt: Vec<String>,
@@ -105,6 +111,7 @@ impl Default for Config {
             daemon_once: false,
             telegram: false,
             voice: false,
+            tui: false,
             every: None,
             task: None,
             prompt: Vec::new(),
@@ -153,6 +160,7 @@ pub(crate) fn parse_args(args: Vec<String>) -> Result<Config> {
             }
             "--telegram" => cfg.telegram = true,
             "--voice" => cfg.voice = true,
+            "--tui" => cfg.tui = true,
             "--every" => cfg.every = Some(value("--every")?),
             "--task" => cfg.task = Some(value("--task")?),
             other if other.starts_with('-') => bail!("opción desconocida: {other} (usa --help)"),
@@ -165,6 +173,30 @@ pub(crate) fn parse_args(args: Vec<String>) -> Result<Config> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tui_se_activa_con_bandera() {
+        let cfg = parse_args(vec!["--tui".into()]).expect("argumentos válidos");
+        assert!(cfg.tui);
+        // Sin la bandera el modo sigue desactivado.
+        assert!(!Config::default().tui);
+    }
+
+    #[test]
+    fn tui_convive_con_el_restante() {
+        let cfg = parse_args(vec![
+            "--tui".into(),
+            "-i".into(),
+            "--daemon".into(),
+            "-m".into(),
+            "qwen".into(),
+        ])
+        .expect("argumentos válidos");
+        assert!(cfg.tui);
+        assert!(cfg.interactive);
+        assert!(cfg.daemon);
+        assert_eq!(cfg.model.as_deref(), Some("qwen"));
+    }
 
     #[test]
     fn interactiva_no_se_come_la_peticion() {

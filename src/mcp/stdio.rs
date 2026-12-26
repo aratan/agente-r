@@ -76,7 +76,9 @@ fn send(stdin: &mut ChildStdin, id: Option<u64>, method: &str, params: &Value) -
         message["id"] = json!(id);
     }
     writeln!(stdin, "{message}").context("no se pudo escribir al servidor MCP")?;
-    stdin.flush().context("no se pudo escribir al servidor MCP")?;
+    stdin
+        .flush()
+        .context("no se pudo escribir al servidor MCP")?;
     Ok(())
 }
 
@@ -88,7 +90,9 @@ fn read(stdout: &mut BufReader<ChildStdout>, id: u64) -> Result<Value> {
             .read_line(&mut line)
             .context("no se pudo leer del servidor MCP")?;
         if bytes == 0 {
-            bail!("el servidor MCP cerró la conexión antes de responder (timeout de {TIMEOUT_SECS}s o error de arranque)");
+            bail!(
+                "el servidor MCP cerró la conexión antes de responder (timeout de {TIMEOUT_SECS}s o error de arranque)"
+            );
         }
         let Ok(message) = serde_json::from_str::<Value>(line.trim()) else {
             continue;

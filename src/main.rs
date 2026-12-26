@@ -25,6 +25,7 @@ mod session;
 mod startup;
 mod switching;
 mod tools;
+mod tui;
 mod web;
 
 #[cfg(test)]
@@ -215,6 +216,11 @@ fn run() -> Result<()> {
             scheduler::human_interval(created.every_secs)
         );
         return Ok(());
+    }
+
+    if cfg.tui {
+        let agent = app::build_agent(&orchestra, &model);
+        return tui::run(agent, Arc::clone(&orchestra), model, cfg.goal_attempts);
     }
 
     let mut agent = app::build_agent(&orchestra, &model);

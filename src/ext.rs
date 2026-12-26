@@ -399,7 +399,7 @@ impl Tool for SkillReadTool {
     }
 }
 
-fn list_skills(root: &Path) -> Vec<(String, String)> {
+pub(crate) fn list_skills(root: &Path) -> Vec<(String, String)> {
     let dir = skills_dir(root);
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Vec::new();
@@ -438,7 +438,6 @@ pub fn skills_index(root: &Path) -> String {
     }
     out
 }
-
 
 #[cfg(test)]
 mod tests {

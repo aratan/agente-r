@@ -118,6 +118,23 @@ Una opción desconocida es un error: el proceso no adivina.
 | `AGENT_GOAL_MAX_CYCLES_PER_HOUR`, `AGENT_GOAL_MAX_CYCLES_TOTAL` | presupuesto de ciclos |
 | `AGENT_GOAL_SOAK_SECONDS`, `AGENT_GOAL_SOAK_INTERVAL_MS`, `AGENT_GOAL_SOAK_PATH` | ajuste del soak manual |
 
+### TUI (`--tui`)
+
+Tres ventanas con borde en la misma pantalla: **Conversación** (historial con
+scroll), **Entrada** (la línea que escribes) y **Recursos** (MCP cargados con su
+transporte, skills y tareas de la agenda). El panel de recursos se oculta en
+terminales de menos de 88 columnas.
+
+| Tecla | Acción |
+|---|---|
+| `Enter` | envía la petición o el comando |
+| `PgUp` / `PgDn` | desplazan el historial |
+| `Ctrl+W` / `Ctrl+U` | borran una palabra / toda la línea |
+| `Ctrl+B` | muestra u oculta el panel de recursos |
+| `Ctrl+R` | relee MCP, skills y agenda del disco |
+| `/log` | actividad reciente (Esc cierra) |
+| `Ctrl+C` / `Ctrl+D` | salen |
+
 ## Reglas de proyecto
 
 Al arrancar se cargan `AGENTS.md` (raíz del workspace) y `.agent/rules.md` en el
