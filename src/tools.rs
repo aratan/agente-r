@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
+use crate::agents::{AgentCreateTool, AgentDef, AgentListTool};
 use crate::browser::Browser;
 use crate::ext;
 use crate::ext::{SkillCreateTool, SkillListTool, SkillReadTool};
@@ -25,6 +26,7 @@ use crate::models::{Downloads, MAX_DOWNLOADS, Role};
 use crate::orchestra::{Mandate, Orchestra};
 use crate::provider::Kind;
 use crate::scheduler::{self, Scheduler};
+use crate::signals::{SignalListTool, SignalSendTool, SignalWaitTool};
 use crate::web::{self, Engine, WebState};
 
 const MAX_OUTPUT: usize = 8000;
@@ -187,7 +189,16 @@ impl ToolRegistry {
     }
 
     /// Juego de herramientas según rol, nivel de anidamiento y mandato.
-    pub fn for_role(orch: &Arc<Orchestra>, depth: usize, role: Role, mandate: Mandate) -> Self {
+    ///
+    /// `agent` permite que un agente propio de `.agent/agents` restrinja o
+    /// amplíe lo que su rol base puede hacer (`write`, `shell`, `delegate`).
+    pub fn for_role(
+        orch: &Arc<Orchestra>,
+        depth: usize,
+        role: Role,
+        mandate: Mandate,
+        agent: Option<&AgentDef>,
+    ) -> Self {
         let mut reg = Self::empty();
         let ws = orch.workspace.clone();
         let browser = orch.browser.clone();
@@ -196,7 +207,12 @@ impl ToolRegistry {
         let embedder = orch.embedder.clone();
         let can_delegate = depth < orch.limits.max_depth;
 
-        let writer = matches!(role, Role::Worker | Role::Coder);
+        let base_writer = matches!(role, Role::Worker | Role::Coder);
+        let writer = agent.and_then(|a| a.write).unwrap_or(base_writer);
+        let shell = agent.and_then(|a| a.shell).unwrap_or(writer);
+        let may_delegate = agent
+            .and_then(|a| a.delegate)
+            .unwrap_or(!matches!(role, Role::Fast));
         let web_full = !matches!(role, Role::Fast);
 
         reg.add(MemorySearchTool {
@@ -238,6 +254,20 @@ impl ToolRegistry {
         reg.add(ToolCreateTool { ws: ws.clone() });
         reg.add(SkillListTool { ws: ws.clone() });
         reg.add(SkillReadTool { ws: ws.clone() });
+        reg.add(AgentListTool { ws: ws.clone() });
+        let sender = if depth == 0 {
+            "coordinador".to_string()
+        } else {
+            agent
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| role.as_str().to_string())
+        };
+        reg.add(SignalSendTool {
+            orch: orch.clone(),
+            from: sender,
+        });
+        reg.add(SignalListTool { orch: orch.clone() });
+        reg.add(SignalWaitTool { orch: orch.clone() });
         reg.add(McpServersTool { ws: ws.clone() });
         reg.add(McpToolsTool { ws: ws.clone() });
         reg.add(McpCallTool { ws: ws.clone() });
@@ -246,6 +276,7 @@ impl ToolRegistry {
             reg.add(MailTool);
             reg.add(ToolRemoveTool { ws: ws.clone() });
             reg.add(SkillCreateTool { ws: ws.clone() });
+            reg.add(AgentCreateTool { ws: ws.clone() });
             reg.add(McpCreateTool { ws: ws.clone() });
             reg.add(McpAddTool { ws: ws.clone() });
         }
@@ -277,14 +308,16 @@ impl ToolRegistry {
             reg.add(FsWriteTool { ws: ws.clone() });
             reg.add(FsMkdirTool { ws: ws.clone() });
             reg.add(FsDeleteTool { ws: ws.clone() });
-            reg.add(ShellTool { ws: ws.clone() });
             reg.add(RagIndexTool {
                 ws: ws.clone(),
                 memory: memory.clone(),
                 embedder: embedder.clone(),
             });
         }
-        if can_delegate && !matches!(role, Role::Fast) {
+        if shell {
+            reg.add(ShellTool { ws: ws.clone() });
+        }
+        if can_delegate && may_delegate {
             reg.add(DelegateTool {
                 orch: orch.clone(),
                 depth,
@@ -1201,14 +1234,14 @@ impl Tool for DelegateTool {
         "delegate"
     }
     fn description(&self) -> &str {
-        "Encarga una subtarea a un subagente (nivel siguiente) con su propio modelo según rol: planner|worker|coder|fast. El hijo recibe la mitad de tu presupuesto de agentes y pasos."
+        "Encarga una subtarea a un subagente (nivel siguiente) con su propio modelo según rol: planner|worker|coder|fast o un agente propio de .agent/agents. El hijo recibe la mitad de tu presupuesto de agentes y pasos."
     }
     fn parameters(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
                 "goal": {"type": "string", "description": "Objetivo concreto y autocontenido"},
-                "role": {"type": "string", "enum": ["planner", "worker", "coder", "fast"]},
+                "role": {"type": "string", "description": "planner|worker|coder|fast o nombre de un agente propio (.agent/agents)"},
                 "context": {"type": "string", "description": "Datos que el subagente necesita"}
             },
             "required": ["goal"]
@@ -1239,7 +1272,7 @@ impl Tool for DelegateManyTool {
         "delegate_many"
     }
     fn description(&self) -> &str {
-        "Lanza varios subagentes en paralelo (solo tareas independientes). El hardware limita cuántos corren a la vez y cada hijo recibe su parte del presupuesto de agentes y pasos."
+        "Lanza varios subagentes en paralelo (solo tareas independientes). Cada role puede ser planner|worker|coder|fast o un agente propio de .agent/agents. El hardware limita cuántos corren a la vez y cada hijo recibe su parte del presupuesto de agentes y pasos."
     }
     fn parameters(&self) -> Value {
         json!({
@@ -1252,7 +1285,7 @@ impl Tool for DelegateManyTool {
                         "type": "object",
                         "properties": {
                             "goal": {"type": "string"},
-                            "role": {"type": "string"},
+                            "role": {"type": "string", "description": "planner|worker|coder|fast o nombre de agente propio"},
                             "context": {"type": "string"}
                         },
                         "required": ["goal"]

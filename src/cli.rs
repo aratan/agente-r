@@ -55,7 +55,16 @@ REPL: /help · /goal <texto> · /goal-resolve <id> <applied|not-applied> <eviden
 REGLAS DE PROYECTO
   Al arrancar se cargan AGENTS.md y .agent/rules.md del workspace en el prompt
   de sistema (cada uno recortado a 6000 caracteres). `/code` lo recarga y
-  recuerda aplicarlo al generar código.
+  recuerda aplicarlo al generar código. Si AGENTS.md falta, se crea con una
+  plantilla y se lee siempre; si .gitignore falta, se crea con .* *.json *.toml
+  *.yaml. Ninguno se pisa si ya existe.
+
+AGENTES PROPIOS
+  .agent/agents/<name>.md define coordinadores y subagentes (role, when, write,
+  shell, delegate + instrucciones). `agent_create` los crea, `agent_list` los
+  lista y `delegate` los acepta por nombre. `delegate` emite señales de tarea
+  (pendiente, en_curso, terminada, fallida); `signal_send`, `signal_list` y
+  `signal_wait` las usan a mano. El TUI las muestra en la columna derecha.
 
 SESIÓN
   El último `/provider` y `/model` se guardan en .agent/session.json y se

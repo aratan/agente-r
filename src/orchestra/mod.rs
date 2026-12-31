@@ -15,6 +15,7 @@ use crate::hardware::Specs;
 use crate::memory::Memory;
 use crate::models::{self, Model, Role};
 use crate::provider::{Backend, Embedder};
+use crate::signals::Signals;
 use crate::tools::Workspace;
 use crate::web::WebState;
 
@@ -42,6 +43,8 @@ pub struct Orchestra {
     pub goal: Arc<GoalState>,
     pub downloads: std::path::PathBuf,
     pub limits: Limits,
+    /// Señales de coordinación entre el coordinador y sus subagentes.
+    pub signals: Arc<Signals>,
     /// Tope estático de subagentes simultáneos según el hardware. El número
     /// real de huecos se recalcula en cada reparto con `slots_for`, porque
     /// depende del modelo y de la memoria libre del momento.
@@ -77,6 +80,7 @@ impl Orchestra {
             goal,
             downloads,
             limits,
+            signals: Arc::new(Signals::new()),
             parallel,
             budget: AtomicUsize::new(limits.max_agents),
             running: AtomicUsize::new(0),
@@ -148,7 +152,16 @@ impl Orchestra {
     }
 
     /// Prompt de sistema: hardware real, rol, límites y reglas de honestidad.
-    pub fn system_prompt(&self, depth: usize, role: Role, mandate: Mandate) -> String {
+    ///
+    /// `agent` es la definición de `.agent/agents/<name>.md` cuando el
+    /// subagente se delega por nombre propio.
+    pub fn system_prompt(
+        &self,
+        depth: usize,
+        role: Role,
+        mandate: Mandate,
+        agent: Option<&crate::agents::AgentDef>,
+    ) -> String {
         let backend = self.backend();
         let mut out = format!(
             "{rol}\n\n\
@@ -159,7 +172,7 @@ impl Orchestra {
              Workspace: {ws}\n\n\
              Reglas:\n\
              - Usa herramientas en vez de suponer; si no sabes algo, compruébalo (shell, fs_*, web_search).\n\
-             - Para dividir trabajo usa `delegate` (uno) o `delegate_many` (varios en paralelo, solo si de verdad son independientes).\n\
+             - Para dividir trabajo usa `delegate` (uno) o `delegate_many` (varios en paralelo, solo si de verdad son independientes). Acepta planners|worker|coder|fast o un agente propio de .agent/agents.\n\
              - Recupera y guarda conocimiento con `memory_search` / `memory_save` (kind=fact|lesson|skill).\n\
              - Busca en internet con moderación: hay pausa mínima entre peticiones y caché; no repitas la misma consulta.\n\
              - Devuelve resultados concretos y verificables; di lo que no hayas podido comprobar.\n\
@@ -175,7 +188,11 @@ impl Orchestra {
             m_steps = mandate.steps,
             ws = self.workspace.root().display(),
         );
+        if let Some(agent) = agent {
+            out.push_str(&format!("\n\nAgente propio: {}\n{}", agent.name, agent.body));
+        }
         out.push_str(&crate::ext::skills_index(self.workspace.root()));
+        out.push_str(&crate::agents::agents_index(self.workspace.root()));
         out
     }
 }

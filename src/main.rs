@@ -2,6 +2,7 @@
 //! (Telegram y voz).
 
 mod agent;
+mod agents;
 mod app;
 mod browser;
 mod cli;
@@ -23,6 +24,7 @@ mod repl;
 mod rules;
 mod scheduler;
 mod session;
+mod signals;
 mod startup;
 mod switching;
 mod tools;
@@ -59,6 +61,8 @@ fn run() -> Result<()> {
     let mut cfg = cli::parse_args(std::env::args().skip(1).collect())?;
 
     let workspace = Workspace::new(&cfg.workspace)?;
+    // AGENTS.md se crea si falta y se lee siempre; .gitignore idem.
+    rules::ensure_files(workspace.root())?;
     // Lo guardado desde el TUI (`/max-steps 20`) cuenta salvo flag explícito.
     options::apply(&mut cfg, workspace.root());
     let (backend, models) = startup::connect(&mut cfg, workspace.root())?;

@@ -159,6 +159,10 @@ prompt de sistema, cada uno recortado a 6000 caracteres para no comerse la
 ventana de un modelo local. `/code` los recarga desde disco y añade la orden de
 aplicarlos al generar código.
 
+Si el workspace no tiene `AGENTS.md`, el arranque lo crea con una plantilla y lo
+lee siempre. Si tampoco tiene `.gitignore`, crea uno con `.*`, `*.json`, `*.toml`
+y `*.yaml`. Ninguno de los dos se pisa si ya existe.
+
 ## Qué hace
 
 ### RAG (recuperación aumentada)
@@ -211,6 +215,63 @@ y hacerlo sin supervisión sería irresponsable. Las mejoras son datos, no códi
   32 GB, RTX 4060 8 GB) salen 2 en paralelo y modelos ≤ ~19B.
 - **Máximo 3 descargas de modelos por proyecto**, con registro persistente en
   `.agent/models.json` y validación antes de descargar (`--pull`, `model_pull`).
+
+### Agentes propios (coordinadores y subagentes)
+
+Aparte de los roles fijos (`planner`, `worker`, `coder`, `fast`), el agente puede
+crear coordinadores y subagentes con nombre propio en `.agent/agents/<name>.md`.
+`agent_create` los guarda, `agent_list` los lista y `delegate` / `delegate_many`
+los aceptan por nombre. El prompt de sistema los anuncia y cada uno usa su rol
+base para elegir modelo y herramientas; `write`, `shell` y `delegate` restringen
+lo que puede hacer.
+
+```markdown
+---
+name: reviewer
+role: worker
+when: cuando haya que revisar un diff
+write: false
+shell: true
+delegate: false
+---
+
+Instrucciones del agente...
+```
+
+Flujo de coordinación de ejemplo incluido en `.agent/agents/`:
+
+| Fichero | Quién lo usa | Qué SÍ hace | Qué NO hace |
+|---|---|---|---|
+| `.agent/agents/orchestrator.md` | coordinador | Lee el objetivo, divide tareas, escribe `.agent/handoff/task.md` y lee `.agent/handoff/report.md`. | No edita código. |
+| `.agent/agents/implementer.md` | implementador (`.agent/wt-implementer`) | Lee `.agent/handoff/task.md`, edita código solo en su worktree y guarda resumen + diff en `.agent/handoff/report.md`. | No toca `main` ni hace merge. |
+| `.agent/agents/reviewer.md` | revisor (`.agent/wt-reviewer`) | Ejecuta `git diff main...feat/implementer`, busca bugs/regresiones y escribe `APROBADO` o fallos en `.agent/handoff/review.md`. | No edita código de producción. |
+
+Los handoffs y los worktrees viven dentro del workspace para que el sandbox de
+rutas los acepte. Crear los worktrees una vez:
+
+```bash
+git worktree add .agent/wt-implementer -b feat/implementer
+git worktree add .agent/wt-reviewer -b feat/reviewer
+```
+
+Después pide el flujo al agente raíz: delega en `orchestrator` (o directamente en
+`implementer` y `reviewer`).
+
+### Señales de coordinación
+
+Cada `delegate` avisa del ciclo de vida de la tarea sin intervención del modelo:
+`pendiente` al asignarla, `en_curso` al arrancar el subagente y `terminada` (con
+la solución) o `fallida` (con el error) al acabar. El coordinador y los
+subagentes tienen además:
+
+- `signal_send`: envía una señal manual a otro involucrado (por defecto al
+  coordinador) con tarea, estado y mensaje.
+- `signal_list`: lista las señales, filtradas por tarea si se indica.
+- `signal_wait`: espera una señal nueva (filtros por tarea, estado y `after`,
+  con plazo en segundos).
+
+En la TUI (`--tui`), la columna derecha muestra el grupo «Tareas» con el último
+estado de cada tarea delegada (`pendiente`, `en_curso`, `terminada`, `fallida`).
 
 ### Objetivo persistente y ejecución prolongada (`/goal`, `--goal`, `--daemon`)
 - El objetivo raíz y el historial de ciclos se guardan en `.agent/goal.json`; repetir el
@@ -277,6 +338,8 @@ El diario causal conserva hasta 200 fallos con fingerprint, categoría, síntoma
   `tool_list`, `tool_remove`.
 - **Skills**: `skill_create` guarda procedimientos en `.agent/skills/<name>.md` con su
   condición de uso; `skill_list`, `skill_read`. Aparecen en el prompt automáticamente.
+- **Agentes**: `agent_create` guarda coordinadores y subagentes en
+  `.agent/agents/<name>.md`; `agent_list` los lista. `delegate` los acepta por nombre.
 - **MCP**: dos transportes. `mcp_add` conecta un servidor **stdio** (`command`,
   `args`, `env`) o **remoto** (`url`, `headers`) y lo guarda en `.agent/mcp.json`;
   `mcp_create` genera un servidor MCP en Python o instala el código dado, lo arranca
@@ -336,6 +399,7 @@ tabla separa las cuatro capas por lo que hacen, no por directorios.
 | `orchestra/spawn.rs` | crear y ejecutar un subagente | Spawn |
 | `tools.rs` | `Tool` + registro por rol | Command + Registry |
 | `ext.rs` | tools Python y skills | Plugin (stdin→stdout) |
+| `agents.rs` | agentes propios en `.agent/agents/` | Registro + Command |
 | `mcp/mod.rs` | config `.agent/mcp.json` y despacho por transporte | Ports |
 | `mcp/stdio.rs` | servidor local por stdin/stdout | Adapter |
 | `mcp/remote.rs` | Streamable HTTP (JSON o SSE) | Adapter |

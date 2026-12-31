@@ -20,6 +20,7 @@ fn ctx() -> (Control, mpsc::Receiver<Job>) {
             chat: (40, 10),
             root: std::path::PathBuf::from("."),
             music: None,
+            signals: Arc::new(crate::signals::Signals::new()),
         },
         rx,
     )
@@ -260,6 +261,7 @@ fn canal_cerrado_da_error_en_el_historial_y_sale() {
         chat: (40, 10),
         root: std::path::PathBuf::from("."),
         music: None,
+        signals: Arc::new(crate::signals::Signals::new()),
     };
     let mut app = App::new("ollama", "llama3");
     type_line(&mut app, "hola");

@@ -10,11 +10,17 @@ use crate::tools::ToolRegistry;
 
 pub(crate) fn build_agent(orchestra: &Arc<Orchestra>, model: &str) -> Agent {
     let mandate = orchestra.root_mandate();
-    let tools = Arc::new(ToolRegistry::for_role(orchestra, 0, Role::Worker, mandate));
+    let tools = Arc::new(ToolRegistry::for_role(
+        orchestra,
+        0,
+        Role::Worker,
+        mandate,
+        None,
+    ));
     Agent::new(
         orchestra.backend().provider(model),
         tools,
-        orchestra.system_prompt(0, Role::Worker, mandate),
+        orchestra.system_prompt(0, Role::Worker, mandate, None),
         AgentOptions {
             memory: Some(orchestra.memory.clone()),
             embedder: orchestra.embedder.clone(),

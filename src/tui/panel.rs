@@ -1,6 +1,7 @@
 //! Panel de recursos del TUI: qué servidores MCP hay cargados, qué skills
-//! existen y cuántas tareas tiene la agenda. Se recollecta a petición
-//! (Ctrl+R) para no leer disco en cada frame.
+//! existen, cuántas tareas tiene la agenda y el estado en vivo de las tareas
+//! delegadas (`pendiente`, `en_curso`, `terminada`, `fallida`). Lo de disco se
+//! recollecta a petición (Ctrl+R); las señales se actualizan en cada frame.
 
 use std::path::Path;
 
@@ -11,6 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Widget};
 
 use crate::scheduler::{self, Scheduler};
+use crate::signals::Signal;
 use crate::tui::stats::Stats;
 
 /// Grupos de datos a pintar: título y líneas.
@@ -45,12 +47,33 @@ impl Snapshot {
         }
     }
 
+    /// Actualiza el grupo «Tareas» con el último estado visible de cada tarea
+    /// (`pendiente`, `en_curso`, `terminada` o `fallida`).
+    pub fn set_signals(&mut self, signals: &[Signal]) {
+        let mut latest: Vec<(&str, &Signal)> = Vec::new();
+        for signal in signals {
+            if let Some(entry) = latest.iter_mut().find(|(task, _)| *task == signal.task) {
+                entry.1 = signal;
+            } else {
+                latest.push((&signal.task, signal));
+            }
+        }
+        let items = latest
+            .into_iter()
+            .map(|(task, signal)| {
+                format!("{task} · {}: {}", signal.to, signal.state.as_str())
+            })
+            .collect();
+        self.groups.retain(|(title, _)| title != "Tareas");
+        self.groups.push(("Tareas".to_string(), items));
+    }
+
     /// Dibuja el bloque con borde y todas las líneas que quepan: primero los
     /// contadores de la sesión y después los grupos de recursos.
     pub fn render(&self, area: Rect, stats: &Stats, buf: &mut Buffer) {
         let block = Block::default()
             .borders(Borders::ALL)
-            .title(" Recursos · Ctrl+B ")
+            .title(" Recursos y tareas · Ctrl+B ")
             .border_style(Style::default().fg(crate::tui::render::PANEL_BORDER));
         let inner = block.inner(area);
         block.render(area, buf);
@@ -101,6 +124,31 @@ fn truncate(text: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_signals_muestra_el_ultimo_estado_por_tarea() {
+        let mut snapshot = Snapshot::default();
+        let make = |task: &str, to: &str, state: crate::signals::SignalState, message: &str| Signal {
+            seq: 0,
+            task: task.to_string(),
+            from: "coordinador".to_string(),
+            to: to.to_string(),
+            state,
+            message: message.to_string(),
+        };
+        let list = vec![
+            make("t1", "implementer", crate::signals::SignalState::Pending, "tarea"),
+            make("t1", "implementer", crate::signals::SignalState::Running, "empieza"),
+            make("t2", "reviewer", crate::signals::SignalState::Done, "ok"),
+        ];
+        snapshot.set_signals(&list);
+        let tasks = &snapshot.groups.last().expect("grupo Tareas").1;
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0], "t1 · implementer: en_curso");
+        assert_eq!(tasks[1], "t2 · reviewer: terminada");
+        snapshot.set_signals(&[]);
+        assert!(snapshot.groups.last().expect("grupo Tareas").1.is_empty());
+    }
 
     #[test]
     fn collect_lee_mcp_skills_y_agenda() {

@@ -39,6 +39,7 @@ pub fn run(
     let backend_label = orchestra.backend().label();
     // El worker se queda el `orchestra`: los recursos se leen antes.
     let root = orchestra.workspace.root().to_path_buf();
+    let signals = orchestra.signals.clone();
     let snapshot = Snapshot::collect(&root);
     let (job_tx, job_rx) = mpsc::channel::<Job>();
     let (msg_tx, msg_rx) = mpsc::channel::<Msg>();
@@ -71,6 +72,7 @@ pub fn run(
         chat: (80, 20),
         root,
         music: Some(music),
+        signals,
     };
 
     let result = drive(&mut terminal, &mut app, &mut ctx, &msg_rx);
@@ -96,6 +98,8 @@ fn drive(
         }
         // Tiempo trabajado: solo suma mientras hay trabajo en vuelo.
         app.stats.tick(app.busy());
+        // Columna derecha: estado vivo de las tareas delegadas.
+        app.panel.set_signals(&ctx.signals.list(None));
         if app.quit {
             break;
         }

@@ -4,10 +4,12 @@
 //! TTY.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::signals::Signals;
 use crate::tui::panel::Snapshot;
 use crate::tui::render;
 use crate::tui::state::{
@@ -27,6 +29,8 @@ pub struct Control {
     pub root: PathBuf,
     /// Hilo de música (`/music`); `None` en las pruebas sin audio.
     pub music: Option<crate::tui::music::Player>,
+    /// Señales de tareas compartidas con el worker (columna derecha).
+    pub signals: Arc<Signals>,
 }
 
 /// Lista de comandos del TUI para `/help`.

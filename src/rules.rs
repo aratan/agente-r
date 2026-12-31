@@ -6,9 +6,43 @@
 
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result};
+
 /// Tope por fichero de reglas: ~1.500 tokens, barato frente a los 64k de
 /// contexto por defecto y suficiente para un `AGENTS.md` normal.
 pub const MAX_FILE_CHARS: usize = 6_000;
+
+/// Plantilla inicial cuando el workspace no tiene `AGENTS.md`.
+pub const DEFAULT_AGENTS_MD: &str = "\
+# AGENTS.md — Reglas del proyecto
+
+Estas reglas se cargan SIEMPRE en el prompt de sistema del agente.
+Edítalas para adaptarlas a este proyecto:
+
+- Describe en una o dos líneas qué hace el proyecto.
+- Indica cómo compilar, probar y verificar los cambios.
+- Anota convenciones de formato, capas y errores que deban respetarse.
+- Mantén el fichero corto: se recorta a 6000 caracteres.
+";
+
+/// `.gitignore` inicial si el workspace no tiene ninguno.
+pub const DEFAULT_GITIGNORE: &str = ".*\n*.json\n*.toml\n*.yaml\n";
+
+/// Crea `AGENTS.md` y `.gitignore` en la raíz del workspace si faltan.
+/// No pisa ninguno de los dos si ya existen.
+pub fn ensure_files(root: &Path) -> Result<()> {
+    let agents = root.join("AGENTS.md");
+    if !agents.exists() {
+        std::fs::write(&agents, DEFAULT_AGENTS_MD)
+            .with_context(|| format!("no se pudo crear {}", agents.display()))?;
+    }
+    let ignore = root.join(".gitignore");
+    if !ignore.exists() {
+        std::fs::write(&ignore, DEFAULT_GITIGNORE)
+            .with_context(|| format!("no se pudo crear {}", ignore.display()))?;
+    }
+    Ok(())
+}
 
 /// Reglas vigentes en un workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +133,34 @@ mod tests {
         let ws = crate::workspace_for_tests("rules-vacio-md");
         std::fs::write(ws.root().join("AGENTS.md"), "  \n\t").unwrap();
         assert!(load(ws.root()).is_none());
+    }
+
+    #[test]
+    fn crea_agents_md_y_gitignore_si_faltan_sin_pisar() {
+        let ws = crate::workspace_for_tests("rules-ensure");
+        let root = ws.root();
+        ensure_files(root).unwrap();
+        assert!(root.join("AGENTS.md").is_file());
+        let ignore = std::fs::read_to_string(root.join(".gitignore")).unwrap();
+        assert!(ignore.contains(".*"));
+        assert!(ignore.contains("*.json"));
+        assert!(ignore.contains("*.toml"));
+        assert!(ignore.contains("*.yaml"));
+        // Se lee siempre: el AGENTS.md recién creado aparece en las reglas.
+        assert!(load(root).unwrap().files.contains(&"AGENTS.md".to_string()));
+
+        // No pisa lo que el usuario ya tenía escrito.
+        std::fs::write(root.join("AGENTS.md"), "MIS REGLAS").unwrap();
+        std::fs::write(root.join(".gitignore"), "/target\n").unwrap();
+        ensure_files(root).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            "MIS REGLAS"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join(".gitignore")).unwrap(),
+            "/target\n"
+        );
     }
 
     #[test]

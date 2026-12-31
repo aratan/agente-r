@@ -6,6 +6,7 @@ use std::time::Instant;
 use anyhow::{Result, bail};
 
 use crate::agent::{Agent, AgentOptions};
+use crate::agents::AgentDef;
 use crate::models::Role;
 use crate::tools::ToolRegistry;
 
@@ -37,7 +38,22 @@ impl Orchestra {
             );
         }
 
-        let role = Role::parse(role_name).unwrap_or(Role::Worker);
+        let def = crate::agents::load_one(self.workspace.root(), role_name);
+        let role = match &def {
+            Some(agent) => agent.role,
+            None => Role::parse(role_name).unwrap_or(Role::Worker),
+        };
+        let label = def
+            .as_ref()
+            .map(|agent| agent.name.clone())
+            .unwrap_or_else(|| {
+                let name = role_name.trim();
+                if name.is_empty() {
+                    "worker".to_string()
+                } else {
+                    name.to_string()
+                }
+            });
         let model = self.model_for(role);
         if model.is_empty() {
             bail!(
@@ -47,9 +63,22 @@ impl Orchestra {
         }
         let slots = self.slots_for(&model);
 
-        let _slot = self.reserve(slots, SLOT_WAIT)?;
+        // Ciclo de vida visible: pendiente → en_curso → terminada/fallida.
+        let task = self.signals.assign(&label, goal);
+        let _slot = match self.reserve(slots, SLOT_WAIT) {
+            Ok(slot) => slot,
+            Err(err) => {
+                self.signals.fail(&task, &label, &format!("{err:#}"));
+                return Err(err);
+            }
+        };
+        self.signals.start(&task, &label);
         let started = Instant::now();
-        let result = self.run_agent(depth, role, &model, goal, context, mandate);
+        let result = self.run_agent(depth, role, &model, goal, context, mandate, def.as_ref());
+        match &result {
+            Ok(out) => self.signals.finish(&task, &label, out),
+            Err(err) => self.signals.fail(&task, &label, &format!("{err:#}")),
+        }
         match &result {
             Ok(_) => eprintln!(
                 "  ✓ nivel {depth} ({role_name}) · {:.1}s",
@@ -68,18 +97,22 @@ impl Orchestra {
         goal: &str,
         context: &str,
         mandate: Mandate,
+        def: Option<&AgentDef>,
     ) -> Result<String> {
+        let label = match def {
+            Some(agent) => format!("{} ({})", agent.name, role.as_str()),
+            None => role.as_str().to_string(),
+        };
         eprintln!(
-            "  ↳ nivel {depth} · rol {} · modelo {model} · {} agente(s) libres",
-            role.as_str(),
+            "  ↳ nivel {depth} · rol {label} · modelo {model} · {} agente(s) libres",
             self.agents_left()
         );
 
-        let tools = Arc::new(ToolRegistry::for_role(self, depth, role, mandate));
+        let tools = Arc::new(ToolRegistry::for_role(self, depth, role, mandate, def));
         let mut agent = Agent::new(
             self.backend().provider(model),
             tools,
-            self.system_prompt(depth, role, mandate),
+            self.system_prompt(depth, role, mandate, def),
             AgentOptions {
                 memory: Some(self.memory.clone()),
                 embedder: self.embedder.clone(),
