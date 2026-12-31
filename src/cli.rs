@@ -16,6 +16,7 @@ USO
   agent --daemon                 reanuda el objetivo activo y la agenda periódica
   agent --telegram               atiende Telegram (TELEGRAM_BOT_TOKEN)
   agent --voice                  conversación por micrófono y voz
+  agent --webhook                escucha webhooks HTTP y dispara subagentes
   agent --tui                    conversación interactiva en TUI (ratatui)
   agent --info                   hardware, modelos y estado
   agent --pull <modelo>          descarga un modelo (máx. 3 por proyecto)
@@ -39,8 +40,10 @@ OPCIONES
 
 ENTORNO
   OLLAMA_URL, LLAMACPP_URL, POLYSTRATA_URL, AGENT_TOKEN_KEY, AGENT_EMBED_MODEL,
-  AGENT_BROWSER_PORT, AGENT_WEB_MIN_INTERVAL_MS, AGENT_MEMORY_MAX,
+  AGENT_BROWSER_PORT, AGENT_WEB_MIN_INTERVAL_MS, AGENT_MEMORY_MAX, AGENT_VISION_MODEL,
   TELEGRAM_BOT_TOKEN, AGENT_PIPER_MODEL, AGENT_WHISPER_MODEL
+  AGENT_WEBHOOK_ADDR (defecto 127.0.0.1:8787), AGENT_WEBHOOK_SECRET (obligatorio
+  con --webhook), AGENT_WEBHOOK_URL y AGENT_WEBHOOK_TOKEN (avisos de salida)
 
 TUI (--tui): Enter envía · PgUp/PgDn desplazan el historial · Ctrl+W borra
       palabra · Ctrl+U limpia la línea · Ctrl+B panel · Ctrl+R relee recursos
@@ -95,6 +98,8 @@ pub(crate) struct Config {
     pub(crate) daemon_once: bool,
     pub(crate) telegram: bool,
     pub(crate) voice: bool,
+    /// `--webhook`: escucha eventos HTTP y los convierte en tareas.
+    pub(crate) webhook: bool,
     /// `--tui`: conversación interactiva en TUI (ratatui).
     pub(crate) tui: bool,
     pub(crate) every: Option<String>,
@@ -125,6 +130,7 @@ impl Default for Config {
             daemon_once: false,
             telegram: false,
             voice: false,
+            webhook: false,
             tui: false,
             every: None,
             task: None,
@@ -193,6 +199,7 @@ pub(crate) fn parse_args(args: Vec<String>) -> Result<Config> {
             }
             "--telegram" => cfg.telegram = true,
             "--voice" => cfg.voice = true,
+            "--webhook" => cfg.webhook = true,
             "--tui" => cfg.tui = true,
             "--every" => cfg.every = Some(value("--every")?),
             "--task" => cfg.task = Some(value("--task")?),

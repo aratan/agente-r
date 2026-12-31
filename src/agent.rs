@@ -452,7 +452,7 @@ fn trim_history(kept: &mut Vec<Msg>) {
     let mut total: usize = kept.iter().map(msg_chars).sum();
     while total > HISTORY_CHAR_BUDGET && kept.len() > 2 {
         let mut cut = 1;
-        while cut < kept.len() && !matches!(kept[cut], Msg::User(_)) {
+        while cut < kept.len() && !matches!(kept[cut], Msg::User(_) | Msg::UserImage { .. }) {
             cut += 1;
         }
         if cut >= kept.len() {
@@ -467,6 +467,7 @@ fn trim_history(kept: &mut Vec<Msg>) {
 fn msg_chars(msg: &Msg) -> usize {
     match msg {
         Msg::System(text) | Msg::User(text) => text.chars().count(),
+        Msg::UserImage { text, b64, .. } => text.chars().count() + b64.chars().count(),
         Msg::Assistant { text, calls } => {
             text.chars().count()
                 + calls
@@ -510,6 +511,9 @@ fn transcript(msgs: &[Msg]) -> String {
         match msg {
             Msg::System(_) => {}
             Msg::User(text) => out.push_str(&format!("USER: {}\n", memory::truncate(text, 600))),
+            Msg::UserImage { text, .. } => {
+                out.push_str(&format!("USER(imagen): {}\n", memory::truncate(text, 600)))
+            }
             Msg::Assistant { text, calls } => {
                 out.push_str(&format!("ASSISTANT: {}\n", memory::truncate(text, 400)));
                 for call in calls {

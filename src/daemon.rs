@@ -82,6 +82,7 @@ pub(crate) fn run(
                 .append(true)
                 .open(dir.join("goal.log"))?;
             writeln!(file, "--- {} ---\n{body}", scheduler::now())?;
+            crate::webhook::notify("goal_batch", &body);
             println!("{body}");
         }
 
@@ -114,6 +115,7 @@ pub(crate) fn run(
             let stamp = now / 60;
             write!(file, "--- {stamp} ---\n{body}")?;
             scheduler.mark_run(&task.id, now)?;
+            crate::webhook::notify("schedule_task", &format!("{} · {}\n{body}", task.id, task.goal));
             println!("{body}");
         }
         if once {
@@ -121,6 +123,11 @@ pub(crate) fn run(
         }
         std::thread::sleep(Duration::from_secs(20));
     }
+}
+
+pub(crate) fn webhook_loop(orchestra: &Arc<Orchestra>) -> Result<()> {
+    let secret = crate::webhook::secret_from_env()?;
+    crate::webhook::serve(orchestra, &crate::webhook::addr_from_env(), &secret)
 }
 
 pub(crate) fn telegram_loop(agent: &mut Agent, root: &Path) -> Result<()> {

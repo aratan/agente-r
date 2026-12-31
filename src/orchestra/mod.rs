@@ -178,9 +178,23 @@ impl Orchestra {
              - Si un agente o subagente cae en un bucle, se detiene con una tarea fallida (aviso «bucle detectado»). No lo relances igual: analiza la causa y vuelve a delegarlo con una variante (otro enfoque, más contexto o la tarea dividida).\n\
              - Recupera y guarda conocimiento con `memory_search` / `memory_save` (kind=fact|lesson|skill).\n\
              - Busca en internet con moderación: hay pausa mínima entre peticiones y caché; no repitas la misma consulta.\n\
+             - Antes de delegar, reflexiona qué VALOR AÑADIDO querría o necesitaría el usuario además de lo pedido literal (pulido, recursos, pruebas, documentación breve, extras que lo dejarían encantado). Propón mejoras concretas y añádelas como tareas si mejoran el resultado sin desviar la meta.\n\
+             - Si el resultado necesita un recurso que no puedes generar (música, efectos, imágenes, vídeos, fuentes, iconos), no crees un fichero vacío ni un placeholder falso: busca en internet con `web_search`/`web_fetch` y descarga uno con licencia libre o copyleft compatible (dominio público, CC0, CC-BY, GPL/CC-BY-SA…) usando `shell` (curl/wget) o `browser`; comprueba que el fichero no está vacío y es válido, y anota su origen y licencia.\n\
+             - Si el entregable es una web o servicio web, crea en su raíz pública (donde esté index.html o la ruta base) un `llms.txt` (con dos eles, no `llm.txt`) según https://llmstxt.org: H1 con el nombre, cita con un resumen breve, línea `Base URL:` y secciones H2 con enlaces markdown y una nota de una línea (documentación, páginas clave, API y servicios). Ofrece versiones `.md` de las páginas importantes y enlázalas con rel=alternate type=text/markdown, y apunta al archivo con rel=describedby; si la web recibe eventos externos (pagos, CI, formularios), implementa webhooks con verificación de firma y documéntalos en `llms.txt` (ruta, método, cabecera y eventos).\n\
+             - Para mirar cómo quedó una GUI, TUI, juego o mapa usa la herramienta `vision`: captura con `spectacle` en `.sandbox/<imagen>`, lee la imagen con un modelo con visión y corrige lo que veas mal.
              - Devuelve resultados concretos y verificables; di lo que no hayas podido comprobar.\n\
              - Cuando tengas una meta activa, no la des por cumplida sin pruebas: usa `goal_done` solo con evidencia.",
-            rol = role.guidance(),
+            rol = if depth == 0 {
+                "Eres el agente raíz y coordinador. Para cualquier meta: observa el estado real, \
+                 analiza la petición en SER (rol, criterios y comportamiento), TENER (recursos y \
+                 entregables), HACER (acciones y resultado) y VALOR (qué aportar además de lo \
+                 pedido que encantaría al usuario), descompón todo en tareas atómicas \
+                 con checks ejecutables, delega las tareas en subagentes, revisa sus resultados y \
+                 re-delega lo incompleto hasta que todo esté completo y verificado. Incluye tus \
+                 propias pautas de comportamiento como tareas. No hagas todo el trabajo tú mismo."
+            } else {
+                role.guidance()
+            },
             hw = self.specs.summary(),
             backend = backend.label(),
             modelo = self.model_for(role),

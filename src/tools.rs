@@ -27,6 +27,7 @@ use crate::orchestra::{Mandate, Orchestra};
 use crate::provider::Kind;
 use crate::scheduler::{self, Scheduler};
 use crate::signals::{SignalListTool, SignalSendTool, SignalWaitTool};
+use crate::vision::VisionTool;
 use crate::web::{self, Engine, WebState};
 
 const MAX_OUTPUT: usize = 8000;
@@ -273,6 +274,9 @@ impl ToolRegistry {
         reg.add(McpCallTool { ws: ws.clone() });
         if !matches!(role, Role::Fast) {
             reg.add(GuiTool);
+            reg.add(VisionTool {
+                orch: orch.clone(),
+            });
             reg.add(MailTool);
             reg.add(ToolRemoveTool { ws: ws.clone() });
             reg.add(SkillCreateTool { ws: ws.clone() });
@@ -437,14 +441,24 @@ fn with_browser<T>(
 // ---------------------------------------------------------------------------
 
 fn run_command(command: &str, cwd: &Path, timeout: Duration) -> Result<String> {
-    let mut child = Command::new("sh")
+    let mut builder = Command::new("sh");
+    builder
         .arg("-c")
         .arg(command)
         .current_dir(cwd)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // El shell y sus descendientes comparten grupo para poder matarlos todos
+    // al agotar el tiempo (un hijo que ignora SIGTERM no debe colgar la tool).
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        builder.process_group(0);
+    }
+    let mut child = builder
         .spawn()
         .with_context(|| format!("no se pudo ejecutar: {command}"))?;
+    let child_pid = child.id() as i32;
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -469,6 +483,11 @@ fn run_command(command: &str, cwd: &Path, timeout: Duration) -> Result<String> {
             break Some(status);
         }
         if start.elapsed() > timeout {
+            #[cfg(unix)]
+            unsafe {
+                // Grupo propio: el negativo alcanza al shell y a sus hijos.
+                libc::kill(-child_pid, libc::SIGKILL);
+            }
             let _ = child.kill();
             let _ = child.wait();
             break None;
@@ -1605,7 +1624,7 @@ impl Tool for GoalPlanTool {
         "goal_task"
     }
     fn description(&self) -> &str {
-        "Gestiona el plan persistente del objetivo raíz. Usa action=add/update para definir tareas, dependencias y checks de aceptación permitidos; start para iniciar; complete para aportar evidencia; list para consultar. Después ejecuta goal_verify. Solo el agente raíz puede usarlo."
+        "Gestiona el plan persistente del objetivo raíz. Usa action=add/update para definir tareas, dependencias y checks de aceptación ejecutables (cualquier comando de shell cuyo exit 0 signifique cumplido); start para iniciar; complete para aportar evidencia; list para consultar. En update, title es opcional si la tarea ya existe. Después ejecuta goal_verify. Solo el agente raíz puede usarlo."
     }
     fn parameters(&self) -> Value {
         json!({
@@ -1615,7 +1634,7 @@ impl Tool for GoalPlanTool {
                 "id": {"type": "string"},
                 "title": {"type": "string"},
                 "depends_on": {"type": "array", "items": {"type": "string"}},
-                "checks": {"type": "array", "items": {"type": "string"}, "description": "Comandos exactos de aceptación de la lista permitida; obligatorios para verificar la tarea."},
+                "checks": {"type": "array", "items": {"type": "string"}, "description": "Comandos de shell de aceptación (exit 0 = pasa); deben comprobar el resultado real, no solo un paso intermedio."},
                 "evidence": {"type": "string"}
             },
             "required": ["action"]
@@ -1627,8 +1646,15 @@ impl Tool for GoalPlanTool {
         match action.as_str() {
             "add" | "update" => {
                 let id = req_str(args, "id")?;
-                let title = req_str(args, "title")?;
                 let current = self.goal.tasks().into_iter().find(|task| task.id == id);
+                let title = match str_arg(args, "title") {
+                    Some(title) => title,
+                    None if action == "update" => current
+                        .as_ref()
+                        .map(|task| task.title.clone())
+                        .ok_or_else(|| anyhow!("no existe la tarea {id}; para crearla usa action=add con title"))?,
+                    None => bail!("falta el parámetro 'title'"),
+                };
                 let deps = if let Some(value) = args.get("depends_on") {
                     let items = value
                         .as_array()
@@ -1757,7 +1783,7 @@ impl Tool for GoalVerifyTool {
         "goal_verify"
     }
     fn description(&self) -> &str {
-        "Evaluador determinista separado del agente ejecutor. Ejecuta los checks de aceptación predefinidos de cada tarea completada; solo marca verified si todos los comandos permitidos terminan con exit 0. No acepta evidencias textuales como sustituto de ejecutar checks."
+        "Evaluador determinista separado del agente ejecutor. Ejecuta los checks de aceptación definidos en cada tarea completada y solo marca verified si todos terminan con exit 0. Acepta cualquier comando de shell no vacío (sirve para objetivos de programación y de cualquier otra índole). No acepta evidencias textuales como sustituto de ejecutar checks."
     }
     fn parameters(&self) -> Value {
         json!({
@@ -1810,10 +1836,10 @@ impl Tool for GoalVerifyTool {
             for check in &task.checks {
                 let Some(command) = verification_command(check) else {
                     passed = false;
-                    output.push_str(&format!("check no permitido: {check}\n"));
+                    output.push_str(&format!("check vacío o inválido: {check}\n"));
                     break;
                 };
-                let result = run_command(command, self.ws.root(), Duration::from_secs(600))?;
+                let result = run_command(&command, self.ws.root(), Duration::from_secs(600))?;
                 let failed = result.contains("[exit ") || result.contains("[timeout");
                 output.push_str(&format!("$ {command}\n{result}\n"));
                 if failed {
@@ -1848,8 +1874,15 @@ impl Tool for GoalVerifyTool {
     }
 }
 
-fn verification_command(check: &str) -> Option<&'static str> {
-    match check.trim() {
+/// Normaliza un check de aceptación. Los atajos conocidos mantienen sus
+/// banderas estrictas; cualquier otro comando de shell no vacío se ejecuta tal
+/// cual, para que la verificación sirva a objetivos de cualquier dominio.
+fn verification_command(check: &str) -> Option<String> {
+    let check = check.trim();
+    if check.is_empty() || check.len() > 2_000 || check.contains('\0') {
+        return None;
+    }
+    let shortcut = match check {
         "cargo test" => Some("cargo test --locked"),
         "cargo clippy" => Some("cargo clippy --locked --all-targets -- -D warnings"),
         "cargo check" => Some("cargo check --locked"),
@@ -1862,7 +1895,8 @@ fn verification_command(check: &str) -> Option<&'static str> {
         "go test" => Some("go test ./..."),
         "make test" => Some("make test"),
         _ => None,
-    }
+    };
+    Some(shortcut.unwrap_or(check).to_string())
 }
 
 struct GoalDoneTool {
@@ -1934,17 +1968,24 @@ mod tests {
     }
 
     #[test]
-    fn evaluador_rechaza_comandos_fuera_de_la_lista_permitida() {
+    fn evaluador_acepta_atajos_y_comandos_generales() {
         assert_eq!(
-            verification_command("cargo test"),
+            verification_command("cargo test").as_deref(),
             Some("cargo test --locked")
         );
         assert_eq!(
-            verification_command("cargo clippy"),
+            verification_command("cargo clippy").as_deref(),
             Some("cargo clippy --locked --all-targets -- -D warnings")
         );
-        assert_eq!(verification_command("rm -rf /"), None);
-        assert_eq!(verification_command("cargo test; touch /tmp/pwned"), None);
+        assert_eq!(
+            verification_command("blood build").as_deref(),
+            Some("blood build")
+        );
+        assert_eq!(
+            verification_command("test -f entrega.md && grep -q Hola entrega.md").as_deref(),
+            Some("test -f entrega.md && grep -q Hola entrega.md")
+        );
+        assert_eq!(verification_command("   "), None);
     }
 
     #[test]

@@ -38,6 +38,7 @@ fn orchestra(tag: &str, limits: Limits) -> Arc<Orchestra> {
             size_gb: 4.0,
             family: "test".into(),
             loaded: None,
+            vision: false,
         }],
         ws,
         memory,
@@ -61,6 +62,7 @@ fn el_proveedor_se_cambia_en_caliente_para_los_subagentes() {
             size_gb: 0.0,
             family: "llamacpp".into(),
             loaded: None,
+            vision: false,
         }],
     );
     assert_eq!(orch.backend().url, "http://10.0.0.5:8083");

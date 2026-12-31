@@ -30,7 +30,9 @@ mod startup;
 mod switching;
 mod tools;
 mod tui;
+mod vision;
 mod web;
+mod webhook;
 
 #[cfg(test)]
 pub use tools::workspace_for_tests;
@@ -258,6 +260,9 @@ fn run() -> Result<()> {
     }
     if cfg.voice {
         return daemon::voice_loop(&mut agent);
+    }
+    if cfg.webhook {
+        return daemon::webhook_loop(&orchestra);
     }
     if let Some(goal_text) = &cfg.goal {
         let _goal_lock = DaemonLock::acquire(workspace.root())?;

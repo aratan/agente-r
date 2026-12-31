@@ -15,10 +15,16 @@ use crate::scheduler::{self, Scheduler};
 use crate::signals::Signal;
 use crate::tui::stats::Stats;
 
+mod tasks;
+
 /// Grupos de datos a pintar: título y líneas.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub groups: Vec<(String, Vec<String>)>,
+    /// Agentes configurados en `.agent/agents` (leídos al recolectar).
+    pub agents: Vec<String>,
+    /// Líneas de la tarea activa para el recuadro «Subagente activo».
+    pub active: Vec<String>,
 }
 
 impl Snapshot {
@@ -44,6 +50,8 @@ impl Snapshot {
                 ("Skills".to_string(), skills),
                 ("Agenda".to_string(), vec![format!("{tasks} tarea(s)")]),
             ],
+            agents: tasks::configured(root),
+            active: Vec::new(),
         }
     }
 
@@ -62,7 +70,10 @@ impl Snapshot {
             .into_iter()
             .map(|(task, signal)| format!("{task} · {}: {}", signal.to, signal.state.as_str()))
             .collect();
-        self.groups.retain(|(title, _)| title != "Tareas");
+        self.active = tasks::active_items(signals);
+        let agents = tasks::agent_items(&self.agents, signals);
+        self.groups.retain(|(title, _)| title != "Tareas" && title != "Agentes");
+        self.groups.push(("Agentes".to_string(), agents));
         self.groups.push(("Tareas".to_string(), items));
     }
 
@@ -99,7 +110,9 @@ impl Snapshot {
                 );
             }
             for item in items {
-                lines.push(Line::from(truncate(&format!("  {item}"), width)));
+                lines.push(
+                    Line::from(truncate(&format!("  {item}"), width)).style(item_style(item))
+                );
             }
         }
         Paragraph::new(lines).render(inner, buf);
@@ -117,6 +130,22 @@ fn head(text: &str) -> Line<'static> {
 
 fn truncate(text: &str, width: usize) -> String {
     text.chars().take(width).collect()
+}
+
+/// Color por estado: en curso amarillo, terminada verde, fallida roja.
+fn item_style(item: &str) -> Style {
+    let color = if item.contains("en_curso") {
+        Color::Yellow
+    } else if item.contains("terminada") {
+        Color::Green
+    } else if item.contains("fallida") {
+        Color::Red
+    } else if item.contains("inactivo") {
+        Color::DarkGray
+    } else {
+        Color::White
+    };
+    Style::default().fg(color)
 }
 
 #[cfg(test)]

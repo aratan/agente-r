@@ -24,6 +24,12 @@ pub struct ToolCall {
 pub enum Msg {
     System(String),
     User(String),
+    /// Turno de usuario con una imagen adjunta (base64 sin prefijo).
+    UserImage {
+        text: String,
+        mime: String,
+        b64: String,
+    },
     Assistant {
         text: String,
         calls: Vec<ToolCall>,
@@ -317,6 +323,9 @@ fn to_ollama(m: &Msg) -> Value {
     match m {
         Msg::System(t) => json!({"role": "system", "content": t}),
         Msg::User(t) => json!({"role": "user", "content": t}),
+        Msg::UserImage { text, b64, .. } => {
+            json!({"role": "user", "content": text, "images": [b64]})
+        }
         Msg::Assistant { text, calls } => {
             let mut msg = json!({"role": "assistant", "content": text});
             if !calls.is_empty() {
@@ -387,6 +396,13 @@ fn to_openai(m: &Msg) -> Value {
     match m {
         Msg::System(t) => json!({"role": "system", "content": t}),
         Msg::User(t) => json!({"role": "user", "content": t}),
+        Msg::UserImage { text, mime, b64 } => json!({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": text},
+                {"type": "image_url", "image_url": {"url": format!("data:{mime};base64,{b64}")}}
+            ]
+        }),
         Msg::Assistant { text, calls } => {
             let mut msg = json!({"role": "assistant", "content": text});
             if !calls.is_empty() {
@@ -531,6 +547,24 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].id, "call_0");
         assert_eq!(calls[0].args["command"], "ls");
+    }
+
+    #[test]
+    fn la_imagen_se_serializa_en_cada_api() {
+        let msg = Msg::UserImage {
+            text: "¿qué ves?".into(),
+            mime: "image/png".into(),
+            b64: "aG9sYQ==".into(),
+        };
+        let openai = to_openai(&msg);
+        assert_eq!(openai["content"][0]["type"], "text");
+        assert_eq!(
+            openai["content"][1]["image_url"]["url"],
+            "data:image/png;base64,aG9sYQ=="
+        );
+        let ollama = to_ollama(&msg);
+        assert_eq!(ollama["images"][0], "aG9sYQ==");
+        assert_eq!(ollama["content"], "¿qué ves?");
     }
 
     #[test]

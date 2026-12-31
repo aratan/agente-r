@@ -141,8 +141,27 @@ fn cada_ventana_tiene_su_color_de_borde() {
     let buffer = frame.buffer;
     // Esquina superior izquierda de cada bloque.
     assert_eq!(buffer[(0, 1)].fg, CHAT_BORDER);
+    assert_eq!(buffer[(0, 9)].fg, ACTIVE_BORDER);
     assert_eq!(buffer[(0, 12)].fg, INPUT_BORDER);
     assert_eq!(buffer[(82, 1)].fg, PANEL_BORDER);
+}
+
+#[test]
+fn el_recuadro_muestra_el_subagente_activo() {
+    let mut app = App::new("ollama", "llama3");
+    app.panel.active = vec![
+        "t1 · implementer · en_curso · arreglar el login".to_string(),
+    ];
+    app.activity = "⚙ fs_read src/login.rs".to_string();
+    let rows = draw(&app, 120, 16);
+    let joined = rows.join("\n");
+    assert!(joined.contains("Subagente activo"), "{joined}");
+    assert!(joined.contains("implementer"), "{joined}");
+    assert!(joined.contains("arreglar el login"), "{joined}");
+    assert!(joined.contains("fs_read"), "{joined}");
+    // Sin subagente activo se dice explícitamente.
+    app.panel.active.clear();
+    assert!(draw(&app, 120, 16).join("\n").contains("sin subagente activo"));
 }
 
 #[test]

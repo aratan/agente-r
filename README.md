@@ -22,6 +22,7 @@ cargo run -- --goal "deja cargo test en verde en src" # persigue la meta
 cargo run -- --daemon                                # ejecuta la agenda periódica
 cargo run -- --telegram                              # TELEGRAM_BOT_TOKEN=...
 cargo run -- --voice                                 # conversación hablada
+cargo run -- --webhook                               # AGENT_WEBHOOK_SECRET=... (entrada HTTP)
 cargo run -- --pull qwen2.5-coder:7b                 # descarga (máx. 3 por proyecto)
 ```
 
@@ -95,6 +96,7 @@ inferencias por si el motor llegara a exigirla.
 | `--daemon-once` | ejecuta los vencimientos una vez y sale | — |
 | `--telegram` | atiende Telegram; requiere `TELEGRAM_BOT_TOKEN` | — |
 | `--voice` | conversación por micrófono y voz | — |
+| `--webhook` | escucha eventos HTTP y dispara subagentes (ver «Webhooks y eventos») | — |
 | `--every <30m> --task "..."` | añade una tarea a la agenda y sale | — |
 | `-h, --help` | esta ayuda | — |
 
@@ -112,7 +114,10 @@ Una opción desconocida es un error: el proceso no adivina.
 | `AGENT_CONTEXT` | contexto asumido; dimensiona la KV cache (defecto 65536) |
 | `AGENT_BROWSER`, `AGENT_BROWSER_PORT` | binario y puerto de Chrome para CDP |
 | `AGENT_WEB_MIN_INTERVAL_MS` | pausa mínima entre búsquedas |
+| `AGENT_VISION_MODEL` | modelo con visión preferido para `vision` (defecto `qwen4-vision`; si no está, el primero con visión del catálogo) |
 | `TELEGRAM_BOT_TOKEN` | token del bot de Telegram |
+| `AGENT_WEBHOOK_ADDR`, `AGENT_WEBHOOK_SECRET` | escucha de `--webhook` (defecto `127.0.0.1:8787`) y secreto obligatorio |
+| `AGENT_WEBHOOK_URL`, `AGENT_WEBHOOK_TOKEN` | URL externa para eventos de salida y token Bearer opcional |
 | `AGENT_PIPER_MODEL`, `AGENT_WHISPER_MODEL` | rutas de voz TTS/STT |
 | `AGENT_GOAL_MAX_CYCLES_PER_HOUR`, `AGENT_GOAL_MAX_CYCLES_TOTAL` | presupuesto de ciclos |
 | `AGENT_GOAL_SOAK_SECONDS`, `AGENT_GOAL_SOAK_INTERVAL_MS`, `AGENT_GOAL_SOAK_PATH` | ajuste del soak manual |
@@ -145,6 +150,13 @@ que se cambia con el zoom de la terminal (`Ctrl++`/`Ctrl+-` en la mayoría, o
 | `/music <url|fichero>` | música de fondo (mp3, ogg, flac, wav); `/music stop` la para |
 | `/opciones` | opciones guardadas para el próximo arranque |
 | `Ctrl+C` / `Ctrl+D` | salen |
+
+La columna derecha muestra los agentes (`.agent/agents` y los que aparecen en
+señales) con su estado (`en_curso`, `pendiente`, `terminada`, `fallida` o
+`inactivo`), coloreado por estado, además de las tareas. Entre la conversación
+y la entrada hay un recuadro **Subagente activo** con la tarea en curso y su
+objetivo; si no hay ninguna, lo dice. En terminales bajas (< 15 filas) el
+recuadro se oculta para no quitar sitio al chat.
 
 Las opciones del binario se pueden fijar desde el TUI: `/max-steps N`,
 `/max-depth N`, `/max-agents N`, `/goal-attempts N`, `/reflect on|off` y
@@ -290,6 +302,21 @@ Cada delegador verifica el resultado de sus subagentes antes de darlo por bueno:
 una tarea queda incompleta o falla, la vuelve a delegar en el mismo subagente con
 la lista concreta de lo que falta, y repite hasta que esté completa y comprobada.
 
+### Web generada: `llms.txt` para agentes
+
+Cuando el encargo produce una web o servicio web, los prompts (coordinador, rol
+`coder` y agentes de ejemplo) exigen crear en la raíz pública un `llms.txt`
+(plural, no `llm.txt`) siguiendo la propuesta [llmstxt.org](https://llmstxt.org)
+v2.1: H1 con el nombre, cita con un resumen, línea `Base URL:`, y secciones H2
+con enlaces markdown y una nota breve (documentación, servicios, API, páginas
+clave). Conviene ofrecer versiones `.md` de las páginas importantes, enlazarlas
+con `rel="alternate" type="text/markdown"` y apuntar al archivo con
+`rel="describedby"`. Si la web recibe eventos externos (pagos, CI, formularios),
+los webhooks se implementan con verificación de firma y se documentan en
+`llms.txt` (ruta, método, cabecera y eventos). No es un estándar oficial como
+`robots.txt`: Google Search dice ignorarlo, pero ayuda a los agentes que lean la
+web a encontrar lo que importa sin recorrerla entera.
+
 ### Señales de coordinación
 
 Cada `delegate` avisa del ciclo de vida de la tarea sin intervención del modelo:
@@ -348,10 +375,20 @@ recorta por presupuesto de 120 000 caracteres (la ventana configurada es de
 - Solo el agente raíz puede cerrar el objetivo global mediante `goal_done`. Los subagentes
   devuelven resultados al agente raíz.
 - El agente raíz dispone de `goal_task` para crear/actualizar tareas, dependencias y checks
-  de aceptación, iniciar tareas, aportar evidencia y consultar el plan. El grafo se guarda en
-  `.agent/goal.json`; rechaza dependencias inexistentes/cíclicas y no permite saltárselas.
-- `goal_verify` es un evaluador determinista separado: ejecuta checks exactos de una lista
-  permitida (cargo test/clippy/check/fmt, git diff --check, pytest, npm test, go test y make test).
+  de aceptación, iniciar tareas, aportar evidencia y consultar el plan. El plan descompone la
+  petición en SER (rol, criterios y comportamiento), TENER (recursos y entregables), HACER
+  (acciones y resultado final) y VALOR (qué extra aportar además de lo pedido que encantaría
+  al usuario); esas tareas también se delegan, revisan y verifican como el
+  resto. Si el entregable necesita recursos que el modelo no genera (música, imágenes,
+  vídeos, fuentes), el prompt exige buscar y descargar uno con licencia libre o copyleft
+  compatible (dominio público, CC0, CC-BY, GPL/CC-BY-SA…), comprobar que no está vacío y
+  anotar su origen y licencia, en vez de crear un fichero vacío. Si el entregable es una
+  web, añade un `llms.txt` en la raíz pública (ver «Web generada: `llms.txt` para
+  agentes»). El grafo se guarda en `.agent/goal.json`; rechaza dependencias inexistentes/cíclicas
+  y no permite saltárselas.
+- `goal_verify` es un evaluador determinista separado: ejecuta los checks de aceptación de cada tarea
+  (cualquier comando de shell, con atajos estrictos para cargo test/clippy/check/fmt, git diff --check,
+  pytest, npm test, go test y make test, y comandos libres como `blood build` o `test -f entrega.md`).
   Una tarea no queda verificada por una declaración textual; los checks deben terminar con exit 0.
   Cambiar el título, las dependencias o los checks invalida la verificación anterior.
 - `goal_done` no permite cerrar el objetivo mientras haya tareas pendientes, en curso o no verificadas, y exige al menos una tarea verificada con `goal_verify`.
@@ -373,8 +410,42 @@ El diario causal conserva hasta 200 fallos con fingerprint, categoría, síntoma
   probada. `goal_failure` bloquea repetir el mismo fingerprint+estrategia salvo que el agente
   declare y describa un cambio de condiciones; los últimos fallos se inyectan en los ciclos
   siguientes para reducir bucles de ensayo idéntico.
-- **Límite pendiente:** el evaluador solo ejecuta checks de la lista permitida; todavía no valida
-  de forma general objetivos no ejecutables ni interpreta criterios arbitrarios.
+- **Criterios no ejecutables:** el evaluador ejecuta comandos de shell y usa su exit code; los
+  criterios cualitativos deben traducirse a un comando o script verificable en el workspace.
+
+### Webhooks y eventos
+
+Dos direcciones, sin dependencias nuevas (HTTP con `std::net` y salida con `curl`):
+
+- **Entrada (`agent --webhook`)**: escucha en `AGENT_WEBHOOK_ADDR` (defecto
+  `127.0.0.1:8787`) y ofrece `GET /health` y `POST /hook` (también `/webhook`).
+  Exige `AGENT_WEBHOOK_SECRET` en `X-Webhook-Secret` o `Authorization: Bearer`.
+  El cuerpo es texto plano (objetivo, rol `worker`) o JSON
+  `{"goal": "...", "role": "worker|coder|planner|fast|<agente propio>"}`.
+  Responde `202 {"ok":true,"id":"..."}` y ejecuta la tarea en un subagente
+  en cola (tope 32, `429` si se llena); el resultado se anexa a
+  `.agent/runs/events.log`. Límites: cabeceras 16 KiB y cuerpo 32 KiB (`413`).
+- **Idempotencia**: si el emisor manda `X-Webhook-Id` o `Idempotency-Key`, el
+  id se guarda en `.agent/webhook_events.json` (últimos 500). Un reintento por
+  corte de conexión devuelve `200 {"ok":true,"duplicate":true}` y no repite la
+  tarea. Sin id, cada entrega se ejecuta. Un evento solo se encola tras leer el
+  cuerpo completo; si la conexión se corta antes, no se ejecuta nada.
+- **Salida**: si existe `AGENT_WEBHOOK_URL`, el agente envía por `curl` un JSON
+  `{"event": "...", "text": "...", "at": ...}` (con `Authorization: Bearer`
+  si hay `AGENT_WEBHOOK_TOKEN`). Eventos: `goal_batch` (cada lote del daemon),
+  `schedule_task` (tarea de la agenda), `goal_completed` y `goal_paused`. Es
+  best-effort: un fallo se avisa por stderr y no detiene el agente; no se
+  reintenta solo para no duplicar efectos.
+
+Ejemplo:
+
+```bash
+AGENT_WEBHOOK_SECRET=s3creta cargo run -- --webhook
+curl -X POST http://127.0.0.1:8787/hook \
+  -H 'X-Webhook-Secret: s3creta' -H 'X-Webhook-Id: github-push-123' \
+  -H 'Content-Type: application/json' \
+  -d '{"goal":"revisa el último push y pasa los tests","role":"coder"}'
+```
 
 ### Agenda de tareas
 - `schedule_add` / `schedule_list` / `schedule_remove` y `--every 30m --task "..."`.
@@ -413,6 +484,7 @@ El diario causal conserva hasta 200 fallos con fingerprint, categoría, síntoma
 | Navegador | `browser` (open/text/click/type/eval/screenshot) | Chrome/Chromium |
 | Música y cine | `media` (status/play/pause/next/volume/open) | `playerctl` + `mpv`/`vlc` |
 | Escritorio | `gui` (windows/focus/click/type/key/scroll/screenshot) | `xdotool` (+`wmctrl`), `ffmpeg` |
+| Visión | `vision` (capture/look): captura con `spectacle` en `.sandbox/<imagen>` y la lee un modelo con visión (`qwen4-vision` o `AGENT_VISION_MODEL`) | `spectacle` (o `grim`/`scrot`/`import`/`ffmpeg`) |
 | Correo | `mail` (folders/list/read/send) | `himalaya` configurado |
 | Telegram | `telegram` (send/poll) y `--telegram` | `curl` + `TELEGRAM_BOT_TOKEN` |
 | Voz | `voice` (say/listen) y `--voice` | `piper` (voz femenina) o `espeak-ng`; `whisper-cli` + `arecord` |

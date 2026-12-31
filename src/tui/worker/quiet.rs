@@ -193,6 +193,7 @@ mod tests {
             size_gb: 4.0,
             family: "qwen".to_string(),
             loaded: None,
+            vision: false,
         }
     }
 

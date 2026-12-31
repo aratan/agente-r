@@ -26,6 +26,8 @@ pub struct Model {
     /// Si el router dice si está cargado en memoria (llama-swap). `None` cuando
     /// el backend no lo cuenta (Ollama, llama-server suelto).
     pub loaded: Option<bool>,
+    /// Acepta imágenes de entrada (catálogo `input_modalities` o nombre típico).
+    pub vision: bool,
 }
 
 impl Model {
@@ -41,6 +43,21 @@ impl Model {
         let id = self.id.to_lowercase();
         id.contains("embed") || id.contains("bert") || id.contains("minilm")
     }
+}
+
+/// El nombre delata un modelo multimodal cuando el catálogo no lo declara
+/// (Ollama no publica `input_modalities`).
+fn name_looks_vision(id: &str) -> bool {
+    let id = id.to_lowercase();
+    ["vision", "llava", "multimodal", "-vl", "vl-"]
+        .iter()
+        .any(|needle| id.contains(needle))
+}
+
+fn declares_image_input(model: &Value) -> bool {
+    model["architecture"]["input_modalities"]
+        .as_array()
+        .is_some_and(|mods| mods.iter().any(|v| v.as_str() == Some("image")))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +104,10 @@ impl Role {
             }
             Role::Coder => {
                 "Eres un subagente de código. Escribe cambios mínimos y coherentes con el \
-                 proyecto, compruébalos y explica qué verificaste."
+                 proyecto, compruébalos y explica qué verificaste. Si entregas algo web \
+                 (sitio, app o servicio), crea en la raíz pública un `llms.txt` (con dos \
+                 eles, no `llm.txt`) según https://llmstxt.org con enlaces a docs, \
+                 servicios, API y webhooks, y versiones `.md` de las páginas clave."
             }
             Role::Fast => {
                 "Eres un subagente rápido. Responde en pocas líneas, sin explorar de más."
@@ -128,12 +148,14 @@ pub fn probe_ollama(url: &str) -> Result<Vec<Model>, ProbeError> {
                 .and_then(parse_params)
                 .unwrap_or(0.0);
             let size_gb = m["size"].as_u64().unwrap_or(0) as f64 / 1e9;
+            let vision = name_looks_vision(&id);
             Some(Model {
                 id,
                 params_b,
                 size_gb,
                 family,
                 loaded: None,
+                vision,
             })
         })
         .collect())
@@ -172,12 +194,14 @@ fn parse_catalog(value: &Value, family: &str) -> Vec<Model> {
                 let state = state.to_lowercase();
                 state == "loaded" || state == "running"
             });
+            let vision = declares_image_input(m) || name_looks_vision(&id);
             Some(Model {
                 id,
                 params_b: 0.0,
                 size_gb: 0.0,
                 family: family.into(),
                 loaded,
+                vision,
             })
         })
         .collect()
@@ -256,6 +280,28 @@ pub fn pick(models: &[Model], role: Role, specs: &Specs) -> Option<String> {
         }
     }
     best.map(|(_, m)| m.id.clone())
+}
+
+/// Modelo con visión para mirar imágenes: el preferido si lo es, si no el
+/// primer modelo con visión cargado y, en su defecto, el primero que la tenga.
+pub fn pick_vision(models: &[Model], preferred: &str) -> Option<String> {
+    let preferred = preferred.trim();
+    if !preferred.is_empty()
+        && let Some(found) = resolve(models, preferred)
+        && found.vision
+        && !found.is_embedding()
+    {
+        return Some(found.id.clone());
+    }
+    let candidates: Vec<&Model> = models
+        .iter()
+        .filter(|m| m.vision && !m.is_embedding())
+        .collect();
+    candidates
+        .iter()
+        .find(|m| m.loaded == Some(true))
+        .or_else(|| candidates.first())
+        .map(|m| m.id.clone())
 }
 
 /// Con qué modelo arranca el agente: el de referencia del backend si el catálogo
@@ -512,7 +558,35 @@ mod tests {
             size_gb: params * 0.6,
             family: "test".into(),
             loaded: None,
+            vision: false,
         }
+    }
+
+    #[test]
+    fn el_catalogo_marca_los_modelos_con_vision() {
+        let body = json!({"data": [
+            {"id": "qwen4-35b-a3b-ud-iq2_xs", "status": {"value": "unloaded"},
+             "architecture": {"input_modalities": ["text"]}},
+            {"id": "qwen4-vision", "status": {"value": "loaded"},
+             "architecture": {"input_modalities": ["text", "image"]}},
+            {"id": "swift-vision-xxs", "status": {"value": "unloaded"},
+             "architecture": {"input_modalities": ["text", "image"]}}
+        ]});
+        let models = parse_catalog(&body, "polystrata");
+        assert!(!models[0].vision);
+        assert!(models[1].vision);
+        assert!(models[2].vision);
+        // El preferido manda si tiene visión; si no está, el cargado.
+        assert_eq!(
+            pick_vision(&models, "swift-vision-xxs").as_deref(),
+            Some("swift-vision-xxs")
+        );
+        assert_eq!(
+            pick_vision(&models, "qwen4-vision").as_deref(),
+            Some("qwen4-vision")
+        );
+        assert_eq!(pick_vision(&models, "inexistente").as_deref(), Some("qwen4-vision"));
+        assert!(pick_vision(&models[..1], "qwen4-vision").is_none());
     }
 
     #[test]

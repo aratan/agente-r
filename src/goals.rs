@@ -853,7 +853,7 @@ impl GoalState {
     pub fn plan_prompt(&self) -> String {
         let tasks = self.tasks();
         if tasks.is_empty() {
-            return "PLAN: todavía no hay tareas persistentes. Descompón el objetivo en entregables verificables con goal_task antes de ejecutar cambios grandes.\n".to_string();
+            return "PLAN: todavía no hay tareas persistentes. Descompón el objetivo en SER (rol, criterios y comportamiento), TENER (recursos y entregables), HACER (acciones y resultado final) y VALOR (qué aportar además de lo pedido que encantaría al usuario), como tareas atómicas y verificables con goal_task antes de ejecutar cambios grandes.\n".to_string();
         }
         let mut out = String::from(
             "PLAN PERSISTENTE (respeta dependencias; trabaja primero en tareas listas):\n",
@@ -899,7 +899,11 @@ impl GoalState {
         record.status = GoalStatus::Paused;
         record.pause_reason = Some(truncate(reason.trim(), 800));
         record.updated_at = now();
-        self.save(&disk)
+        let saved = self.save(&disk);
+        if saved.is_ok() {
+            crate::webhook::notify("goal_paused", &format!("Objetivo pausado: {reason}"));
+        }
+        saved
     }
 
     /// Presupuesto persistente de ciclos. El contador total nunca se reinicia al reanudar.
@@ -1023,7 +1027,13 @@ impl GoalState {
             record.updated_at = now();
         }
         match self.save(&disk) {
-            Ok(()) => format!("Meta marcada como cumplida con evidencia: {evidence}"),
+            Ok(()) => {
+                crate::webhook::notify(
+                    "goal_completed",
+                    &format!("Objetivo completado: {evidence}"),
+                );
+                format!("Meta marcada como cumplida con evidencia: {evidence}")
+            }
             Err(err) => {
                 if let Some(record) = disk.active.as_mut() {
                     record.status = GoalStatus::Active;
@@ -1145,8 +1155,19 @@ pub fn attempt_prompt(goal: &str, attempt: usize, max: usize, previous: &[String
         );
     }
     out.push_str(
-        "\nNo marques el objetivo como completado por haber terminado una tarea intermedia. \
-         Solo usa goal_done cuando el resultado global esté realmente conseguido.\n",
+        "\nMÉTODO DE TRABAJO (genérico: sirve para programar y para cualquier otro tipo de objetivo):\n\
+         0. Analiza la petición en tres planos y conviértelos TAMBIÉN en tareas atómicas con checks, delegadas y revisadas como las demás:\n\
+            SER: rol, criterios, restricciones y comportamiento del agente que exige la petición (incluido el propio coordinador: cómo debe actuar, qué debe revisar y qué no debe hacer).\n\
+            TENER: recursos, datos, herramientas, permisos, conocimientos y entregables necesarios.\n\
+            HACER: acciones, pasos y resultado final que debe existir o funcionar.\n\
+            VALOR: antes de ejecutar, reflexiona qué extra aportaría el trabajo además de lo pedido literalmente y que dejaría encantado al usuario (pulido, sonido, imágenes, documentación breve, pruebas, utilidades relacionadas). Propón mejoras concretas y añádelas como tareas si aportan valor real sin desviar el objetivo.\n\
+         1. Observa el estado real del workspace y del plan (`goal_task list`, `fs_list`, shell).\n\
+         2. Descompón el objetivo en tareas atómicas y verificables con dependencias (`goal_task` add). Cada tarea debe llevar checks ejecutables que comprueben el resultado real (exit 0 = pasa), no solo un paso intermedio.\n\
+         3. Delega cada tarea en un subagente con `delegate` o `delegate_many` (roles planner/worker/coder). Tú coordinas, revisas y verificas; no hagas todo el trabajo tú mismo si hay subagentes disponibles.\n\
+         4. Revisa cada resultado contra lo pedido. Si falta algo o falla, vuelve a delegar en el mismo subagente con la lista concreta de lo que falta. Repite hasta que esté completo.\n\
+         5. Marca cada tarea con `goal_task` start/complete (con evidencia) y verifícala con `goal_verify`. Si un check falla, corrige o re-delega y repite.\n\
+         6. No marques el objetivo como completado por haber terminado una tarea intermedia. Solo usa `goal_done` cuando TODAS las tareas (incluidas las de SER, TENER, HACER y VALOR) estén completadas y verificadas y el resultado global esté realmente conseguido.\n\
+         \nRECURSOS EXTERNOS: si el entregable necesita algo que el modelo no puede generar (música, efectos de sonido, imágenes, vídeos, fuentes, iconos, datos), NO crees un fichero vacío ni un placeholder falso. Busca en internet con `web_search`/`web_fetch` y descarga un recurso con licencia libre o copyleft compatible (dominio público, CC0, CC-BY, GPL/CC-BY-SA…) con `shell` (curl/wget) o `browser`; comprueba que el fichero no está vacío y es válido, y deja anotado su origen y licencia junto al recurso. Si el entregable es una web o servicio web, crea en la raíz pública un `llms.txt` (con dos eles, no `llm.txt`) según https://llmstxt.org (H1, resumen en cita, `Base URL:` y secciones H2 con enlaces markdown y notas: docs, servicios, API, páginas clave), versiones `.md` de las páginas importantes y documenta en él los webhooks (ruta, método y firma) si recibe eventos externos.\n",
     );
     out
 }
@@ -1844,6 +1865,9 @@ mod tests {
         assert!(prompt.contains("ciclo 4"));
         assert!(prompt.contains("falló la compilación"));
         assert!(prompt.contains("resultado global"));
+        assert!(prompt.contains("VALOR"));
+        assert!(prompt.contains("licencia libre"));
+        assert!(prompt.contains("llms.txt"));
     }
 
     /// Ensayo prolongado manual. Por defecto dura 48 horas.

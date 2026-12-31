@@ -31,6 +31,11 @@ pub const CHAT_BORDER: Color = Color::Rgb(255, 153, 0);
 pub const INPUT_BORDER: Color = Color::Rgb(0, 200, 83);
 /// Borde azul de la columna de recursos.
 pub const PANEL_BORDER: Color = Color::Rgb(30, 120, 255);
+/// Borde violeta del recuadro del subagente activo.
+pub const ACTIVE_BORDER: Color = Color::Rgb(190, 80, 255);
+
+/// Altura mínima para mostrar el recuadro del subagente activo.
+const ACTIVE_MIN_HEIGHT: u16 = 15;
 
 /// Zonas del frame, ya repartidas.
 struct Zones {
@@ -38,19 +43,33 @@ struct Zones {
     chat: Rect,
     panel: Option<Rect>,
     status: Rect,
+    active: Option<Rect>,
     input: Rect,
     hint: Rect,
 }
 
 fn zones(area: Rect, show_panel: bool) -> Zones {
-    let rows = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(3),
-        Constraint::Length(1),
-        Constraint::Length(3),
-        Constraint::Length(1),
-    ])
-    .split(area);
+    let wide = area.height >= ACTIVE_MIN_HEIGHT;
+    let rows = if wide {
+        Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(1),
+            Constraint::Length(3),
+            Constraint::Length(3),
+            Constraint::Length(1),
+        ])
+        .split(area)
+    } else {
+        Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(1),
+            Constraint::Length(3),
+            Constraint::Length(1),
+        ])
+        .split(area)
+    };
     let body = rows[1];
     let (chat, panel) = if show_panel && body.width >= PANEL_MIN_TOTAL {
         let cols =
@@ -59,13 +78,19 @@ fn zones(area: Rect, show_panel: bool) -> Zones {
     } else {
         (body, None)
     };
+    let (active, input, hint) = if wide {
+        (Some(rows[3]), rows[4], rows[5])
+    } else {
+        (None, rows[3], rows[4])
+    };
     Zones {
         header: rows[0],
         chat,
         panel,
         status: rows[2],
-        input: rows[3],
-        hint: rows[4],
+        active,
+        input,
+        hint,
     }
 }
 
@@ -103,6 +128,9 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
         app.panel.render(panel, &app.stats, buf);
     }
     render_status(app, zones.status, buf);
+    if let Some(active) = zones.active {
+        render_active(app, active, buf);
+    }
     render_input(app, zones.input, buf);
     render_hint(zones.hint, buf);
     if let Some(lines) = &app.log {
@@ -164,6 +192,39 @@ fn render_status(app: &App, area: Rect, buf: &mut Buffer) {
     Paragraph::new(Line::from(text))
         .style(STATUS_STYLE)
         .render(area, buf);
+}
+
+/// Recuadro entre conversación y entrada con lo que hace el subagente activo.
+fn render_active(app: &App, area: Rect, buf: &mut Buffer) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Subagente activo ")
+        .border_style(Style::default().fg(ACTIVE_BORDER));
+    let inner = block.inner(area);
+    block.render(area, buf);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let width = inner.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    if app.panel.active.is_empty() {
+        lines.push(Line::from("sin subagente activo").style(Style::default().fg(Color::DarkGray)));
+    } else {
+        for item in app.panel.active.iter().take(inner.height as usize) {
+            lines.push(
+                Line::from(truncate(item, width)).style(Style::default().fg(Color::Yellow)),
+            );
+        }
+    }
+    if (lines.len() as u16) < inner.height && !app.activity.is_empty() {
+        let label = "última: ";
+        let rest = width.saturating_sub(label.chars().count());
+        lines.push(Line::from(vec![
+            Span::styled(label, Style::default().fg(Color::DarkGray)),
+            Span::raw(truncate(&app.activity, rest)),
+        ]));
+    }
+    Paragraph::new(lines).render(inner, buf);
 }
 
 fn render_input(app: &App, area: Rect, buf: &mut Buffer) {
