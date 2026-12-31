@@ -94,6 +94,7 @@ pub fn run(
             "/help" | "/ayuda" => println!("{}", crate::cli::USAGE),
             "/new" | "/nuevo" => {
                 agent.reset();
+                orchestra.signals.reset_session();
                 println!("historial limpio");
             }
             "/info" => println!("{}", crate::info::block(orchestra)),

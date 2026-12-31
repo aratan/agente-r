@@ -1,6 +1,6 @@
 Hice un agente de IA que funciona 100% en mi ordenador. Sin nube, sin API keys, sin suscripciones.
 
-Se llama local-agent y está escrito en Rust, sobre Ollama o llama.cpp. Y no es un chatbot: es un agente que piensa, actúa y observa, con herramientas de verdad:
+Se llama agent y está escrito en Rust, sobre Ollama o llama.cpp. Y no es un chatbot: es un agente que piensa, actúa y observa, con herramientas de verdad:
 
 🔧 Shell, ficheros, navegador (vía CDP)
 📧 Correo, Telegram, voz (TTS/STT locales)

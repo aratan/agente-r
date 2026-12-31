@@ -89,6 +89,7 @@ impl Orchestra {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_agent(
         self: &Arc<Self>,
         depth: usize,
@@ -120,6 +121,7 @@ impl Orchestra {
                 reflect_tools: Some(Arc::new(ToolRegistry::memory_only(self))),
                 goal: Some(self.goal.clone()),
                 rules: crate::rules::load(self.workspace.root()).map(|rules| rules.block),
+                signals: Some(self.signals.clone()),
                 depth,
                 max_steps: mandate.steps.min(self.limits.steps).max(1),
             },

@@ -341,7 +341,9 @@ impl ToolRegistry {
         reg
     }
 
-    /// Solo memoria: la usa el módulo de auto-mejora (RSI).
+    /// Solo memoria: la usa el módulo de auto-mejora (RSI). Incluye poda
+    /// (`memory_forget`) y ajuste de peso (`memory_feedback`) para evitar el
+    /// arrastre de recuerdos obsoletos en el contexto.
     pub fn memory_only(orch: &Arc<Orchestra>) -> Self {
         let mut reg = Self::empty();
         let memory = orch.memory.clone();
@@ -354,7 +356,13 @@ impl ToolRegistry {
             memory: memory.clone(),
             embedder,
         });
-        reg.add(MemoryListTool { memory });
+        reg.add(MemoryListTool {
+            memory: memory.clone(),
+        });
+        reg.add(MemoryFeedbackTool {
+            memory: memory.clone(),
+        });
+        reg.add(MemoryForgetTool { memory });
         reg
     }
 }
@@ -1234,7 +1242,7 @@ impl Tool for DelegateTool {
         "delegate"
     }
     fn description(&self) -> &str {
-        "Encarga una subtarea a un subagente (nivel siguiente) con su propio modelo según rol: planner|worker|coder|fast o un agente propio de .agent/agents. El hijo recibe la mitad de tu presupuesto de agentes y pasos."
+        "Encarga una subtarea a un subagente (nivel siguiente) con su propio modelo según rol: planner|worker|coder|fast o un agente propio de .agent/agents. El hijo recibe la mitad de tu presupuesto de agentes y pasos. Cuando el resultado llegue incompleto, vuelve a llamar a `delegate` con el mismo role y pon en `context` la lista concreta de lo que falta."
     }
     fn parameters(&self) -> Value {
         json!({
@@ -1866,7 +1874,7 @@ impl Tool for GoalDoneTool {
         "goal_done"
     }
     fn description(&self) -> &str {
-        "Declara cumplida la meta activa. `evidence` es obligatorio: qué comprobaste y cómo."
+        "Declara cumplida la meta activa. Requiere al menos una tarea completada y verificada con `goal_verify` (checks deterministas); `evidence` es obligatorio como resumen de qué comprobaste."
     }
     fn parameters(&self) -> Value {
         json!({

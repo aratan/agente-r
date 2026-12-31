@@ -28,6 +28,7 @@ pub(crate) fn build_agent(orchestra: &Arc<Orchestra>, model: &str) -> Agent {
             reflect_tools: Some(Arc::new(ToolRegistry::memory_only(orchestra))),
             goal: Some(orchestra.goal.clone()),
             rules: rules::load(orchestra.workspace.root()).map(|rules| rules.block),
+            signals: Some(orchestra.signals.clone()),
             depth: 0,
             max_steps: orchestra.limits.steps,
         },

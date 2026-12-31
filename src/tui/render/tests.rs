@@ -17,7 +17,7 @@ fn draw(app: &App, w: u16, h: u16) -> Vec<String> {
         .map(|y| {
             let mut row = String::new();
             for x in 0..w {
-                row.push_str(buffer.get(x, y).symbol());
+                row.push_str(buffer[(x, y)].symbol());
             }
             row.trim_end().to_string()
         })
@@ -198,4 +198,3 @@ fn el_wrap_recorta_las_palabras_muy_largas() {
     // Texto vacío: sin líneas.
     assert!(lines::wrap("", 10).is_empty());
 }
-

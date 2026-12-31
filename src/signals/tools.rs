@@ -56,10 +56,7 @@ impl Tool for SignalSendTool {
             },
             None => SignalState::Running,
         };
-        let signal = self
-            .orch
-            .signals
-            .send(task, &self.from, to, state, message);
+        let signal = self.orch.signals.send(task, &self.from, to, state, message);
         Ok(format!("señal enviada: {}", signal.line()))
     }
 }
@@ -136,10 +133,7 @@ impl Tool for SignalWaitTool {
             },
             None => None,
         };
-        let secs = args["timeout_secs"]
-            .as_u64()
-            .unwrap_or(30)
-            .clamp(1, 300);
+        let secs = args["timeout_secs"].as_u64().unwrap_or(30).clamp(1, 300);
         match self
             .orch
             .signals

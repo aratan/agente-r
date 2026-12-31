@@ -13,3 +13,4 @@ Eres el implementador.
 - Guarda un resumen y el diff (`git diff main...feat/implementer`) en `.agent/handoff/report.md`.
 - NO toques `main` ni hagas merge.
 - Comprueba tu cambio (compila y ejecuta las pruebas posibles) y dilo en el reporte.
+- Si el encargo es una repetición, lee el reporte anterior y completa solo lo que falta.

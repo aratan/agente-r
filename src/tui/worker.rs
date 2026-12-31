@@ -65,6 +65,7 @@ impl Worker {
             },
             Job::New => {
                 self.agent.reset();
+                self.orchestra.signals.reset_session();
                 self.send(tx, Msg::Info("historial limpio".to_string()));
             }
             Job::Improve => match self.agent.improve() {
@@ -119,7 +120,7 @@ impl Worker {
             self.send(tx, Msg::Error("uso: /goal <texto>".to_string()));
             return;
         }
-        match DaemonLock::acquire(&self.orchestra.workspace.root()) {
+        match DaemonLock::acquire(self.orchestra.workspace.root()) {
             // El lock vive toda la operación: un daemon no pisa esta meta.
             Ok(_lock) => {
                 if let Err(err) = self.orchestra.goal.recover_interrupted() {

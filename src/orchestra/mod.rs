@@ -173,6 +173,9 @@ impl Orchestra {
              Reglas:\n\
              - Usa herramientas en vez de suponer; si no sabes algo, compruébalo (shell, fs_*, web_search).\n\
              - Para dividir trabajo usa `delegate` (uno) o `delegate_many` (varios en paralelo, solo si de verdad son independientes). Acepta planners|worker|coder|fast o un agente propio de .agent/agents.\n\
+             - Antes de dar por cumplida una tarea delegada, comprueba su resultado contra el objetivo. Si está incompleta o falló, vuelve a delegarla en el mismo subagente con la lista concreta de lo que falta; repite hasta que esté completa y compruébala.\n\
+             - Tienes la petición del usuario y las respuestas de subagentes de esta sesión en el prompt (aunque se recorte el historial): úsalas para buscar soluciones, adaptar las tareas y no repetir trabajo ya hecho.\n\
+             - Si un agente o subagente cae en un bucle, se detiene con una tarea fallida (aviso «bucle detectado»). No lo relances igual: analiza la causa y vuelve a delegarlo con una variante (otro enfoque, más contexto o la tarea dividida).\n\
              - Recupera y guarda conocimiento con `memory_search` / `memory_save` (kind=fact|lesson|skill).\n\
              - Busca en internet con moderación: hay pausa mínima entre peticiones y caché; no repitas la misma consulta.\n\
              - Devuelve resultados concretos y verificables; di lo que no hayas podido comprobar.\n\
@@ -189,7 +192,10 @@ impl Orchestra {
             ws = self.workspace.root().display(),
         );
         if let Some(agent) = agent {
-            out.push_str(&format!("\n\nAgente propio: {}\n{}", agent.name, agent.body));
+            out.push_str(&format!(
+                "\n\nAgente propio: {}\n{}",
+                agent.name, agent.body
+            ));
         }
         out.push_str(&crate::ext::skills_index(self.workspace.root()));
         out.push_str(&crate::agents::agents_index(self.workspace.root()));

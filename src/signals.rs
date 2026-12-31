@@ -8,6 +8,7 @@
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+mod session;
 mod tools;
 
 pub use tools::{SignalListTool, SignalSendTool, SignalWaitTool};
@@ -72,6 +73,8 @@ impl Signal {
 /// Registro en memoria de señales; los hilos esperan con `wait`.
 pub struct Signals {
     inner: Mutex<Vec<Signal>>,
+    /// Peticiones del usuario recordadas durante la sesión.
+    user: Mutex<Vec<String>>,
     cv: Condvar,
 }
 
@@ -85,6 +88,7 @@ impl Signals {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(Vec::new()),
+            user: Mutex::new(Vec::new()),
             cv: Condvar::new(),
         }
     }
@@ -109,7 +113,7 @@ impl Signals {
             from: from.to_string(),
             to: to.to_string(),
             state,
-            message: truncate(message, 2000),
+            message: truncate(message, 4000),
         };
         events.push(signal.clone());
         self.cv.notify_all();
@@ -210,7 +214,12 @@ mod tests {
         let task = signals.assign("reviewer", "revisar");
         signals.start(&task, "reviewer");
         let found = signals
-            .wait(1, Some(&task), Some(SignalState::Running), Duration::from_millis(100))
+            .wait(
+                1,
+                Some(&task),
+                Some(SignalState::Running),
+                Duration::from_millis(100),
+            )
             .expect("señal en curso");
         assert_eq!(found.seq, 2);
         // Ya no hay más señales: espera corta y devuelve None.

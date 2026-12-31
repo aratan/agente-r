@@ -51,7 +51,8 @@ pub fn save(root: &Path, key: &str, value: &str) -> Result<String> {
             .with_context(|| format!("no se pudo crear {}", dir.display()))?;
     }
     let text = serde_json::to_string_pretty(&map)?;
-    std::fs::write(&file, text).with_context(|| format!("no se pudo escribir {}", file.display()))?;
+    std::fs::write(&file, text)
+        .with_context(|| format!("no se pudo escribir {}", file.display()))?;
     Ok(format!(
         "opción guardada: {key} = {value} · se aplica al reiniciar"
     ))

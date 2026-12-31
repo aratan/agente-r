@@ -29,7 +29,7 @@ def read():
 try:
     send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
           "params": {"protocolVersion": "2024-11-05", "capabilities": {},
-                     "clientInfo": {"name": "local-agent", "version": "0.2"}}})
+                     "clientInfo": {"name": "agent", "version": "0.2"}}})
     read()
     send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
     send({"jsonrpc": "2.0", "id": 2, "method": method, "params": params})

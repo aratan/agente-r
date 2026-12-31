@@ -34,7 +34,7 @@ pub fn model_command(
             let backend = orchestra.backend();
             agent.set_provider(backend.provider(&resolved));
             let mut message = format!("modelo activo: {resolved}");
-            if let Err(err) = session::save(&orchestra.workspace.root(), &backend, &resolved) {
+            if let Err(err) = session::save(orchestra.workspace.root(), &backend, &resolved) {
                 message.push_str(&format!("\naviso: no se pudo recordar: {err:#}"));
             }
             (message, Some(resolved))
@@ -64,26 +64,26 @@ pub fn provider_command(
     }
     let root = orchestra.workspace.root();
     if rest == "list" {
-        return (quiet::profile_list(&root), None);
+        return (quiet::profile_list(root), None);
     }
     if rest == "test" {
-        return (quiet::profile_test(&root, None), None);
+        return (quiet::profile_test(root, None), None);
     }
     if let Some(name) = rest.strip_prefix("test ") {
-        return (quiet::profile_test(&root, Some(name.trim())), None);
+        return (quiet::profile_test(root, Some(name.trim())), None);
     }
     if let Some(name) = rest.strip_prefix("save ") {
         return (
-            quiet::profile_save(&root, name.trim(), &orchestra.backend(), current),
+            quiet::profile_save(root, name.trim(), &orchestra.backend(), current),
             None,
         );
     }
     // Una sola palabra que exista como perfil: cambiar a él.
-    if !rest.contains(char::is_whitespace) {
-        if let Some(saved) = profiles::get(&root, rest) {
-            let hint = saved.model.clone().unwrap_or_else(|| current.to_string());
-            return activate(agent, orchestra, &quiet::backend_of(&saved), &hint);
-        }
+    if !rest.contains(char::is_whitespace)
+        && let Some(saved) = profiles::get(root, rest)
+    {
+        let hint = saved.model.clone().unwrap_or_else(|| current.to_string());
+        return activate(agent, orchestra, &quiet::backend_of(&saved), &hint);
     }
     let mut parts = rest.splitn(3, ' ');
     let kind = parts.next().unwrap_or("").trim().to_lowercase();
@@ -142,7 +142,7 @@ fn activate(
         candidate.url,
         models::catalog(&catalog)
     );
-    if let Err(err) = session::save(&orchestra.workspace.root(), candidate, &model) {
+    if let Err(err) = session::save(orchestra.workspace.root(), candidate, &model) {
         message.push_str(&format!(
             "\naviso: no se pudo recordar el proveedor: {err:#}"
         ));
@@ -159,7 +159,7 @@ pub fn code_command(agent: &mut Agent, orchestra: &Arc<Orchestra>, arg: &str) ->
         }
         "" | "on" | "sí" | "si" | "1" => {
             agent.set_code_mode(true);
-            match rules::load(&orchestra.workspace.root()) {
+            match rules::load(orchestra.workspace.root()) {
                 Some(loaded) => {
                     // El resumen se lee antes de mover el bloque a las reglas.
                     let summary = loaded.summary();

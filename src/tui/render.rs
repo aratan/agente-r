@@ -151,12 +151,10 @@ fn render_chat(app: &App, area: Rect, buf: &mut Buffer) {
         .enumerate()
     {
         let y = inner.y + offset as u16;
-        let mut x = inner.x;
-        for ch in row.text.chars().take(width) {
+        for (x, ch) in (inner.x..).zip(row.text.chars().take(width)) {
             let cell = &mut buf[(x, y)];
             cell.set_symbol(&ch.to_string());
             cell.set_style(row.style);
-            x += 1;
         }
     }
 }

@@ -7,8 +7,7 @@ Agente LLM **local** en Rust sobre **Ollama (:11434)**, **llama.cpp `llama-serve
 memoria persistente, auto-mejora acotada, subagentes recursivos, agenda, y control de
 shell, ficheros, navegador, multimedia, escritorio, correo, Telegram y voz.
 
-> **Nombres.** El paquete de Rust se llama `agent` (`Cargo.toml`) y la ayuda de
-> `--help` se presenta como `local-agent`. Es el mismo binario.
+> **Nombre.** El paquete de Rust y la ayuda de `--help` usan el nombre `agent`.
 
 Sin async, sin estado global, 5 dependencias (`anyhow`, `serde`, `serde_json`, `ureq`,
 `tungstenite`) y todo el conocimiento en ficheros de texto revisables.
@@ -193,16 +192,46 @@ ingeniería (memoria, skills, harness, evaluadores), mientras que la RSI **abier
 demostrada y sigue limitada por evaluación, colapso y cómputo (survey RSI 2026; METR 2026;
 IEEE Spectrum 2026; IBM 2026). Este proyecto implementa la parte sólida:
 
-1. Tras un turno con herramientas, el agente hace una llamada extra a **sí mismo** con un
-   registro reducido a `memory_*`: extrae 0-3 `lesson`/`skill`/`fact` reutilizables.
+1. Tras un turno con herramientas, **cada agente y subagente** hace una llamada extra a
+   **sí mismo** con un registro reducido a `memory_*`: extrae 0-3 `lesson`/`skill`/`fact`
+   reutilizables. La memoria es compartida, así que lo aprendido por un subagente queda
+   disponible para el coordinador y los siguientes subagentes.
 2. Cada mejora puede sustituir una anterior (`replaces`), subiendo versión y **archivando**
    la vieja en `superseded` (reversible con git o `memory_forget`).
 3. `memory_feedback` ajusta el peso de lo que demostró ser útil.
 4. Las `skill` se inyectan como índice en el prompt de los siguientes turnos.
 
-Lo que **no** hace y por qué: no reescribe su propio código ni sus pesos, no cambia su
-evaluador ni se auto-entrena. Eso es exactamente la parte de la RSI sin evidencia pública,
-y hacerlo sin supervisión sería irresponsable. Las mejoras son datos, no código, y se revisan.
+La RSI de este proyecto se queda en las capas externas al modelo, que son las que hoy
+demuestran mejoras medibles:
+
+- **Memoria y contexto evolutivos**: la RSI busca antes de guardar, sustituye recuerdos
+  obsoletos con `replaces`, poda con `memory_forget` (reversible, queda archivado) y ajusta
+  pesos con `memory_feedback`. Un recuerdo marcado como inútil baja en el ranking para
+  evitar el arrastre de contexto.
+- **Síntesis y poda de herramientas**: `tool_create` autoprueba el script antes de aceptarlo,
+  `tool_list` muestra el inventario y `tool_remove` lo poda; las skills se crean con
+  `skill_create`.
+- **Evaluación objetiva**: los cambios de memoria se auditan en `.agent/memory.json`
+  (`superseded`) y la verificación de código son los tests y `cargo check`.
+
+Riesgos conocidos y cómo se frenan:
+
+- **Falsos positivos / reward hacking**: el cierre de un objetivo exige al menos una tarea
+  completada y verificada por `goal_verify` con comandos permitidos y exit 0; la evidencia
+  textual no basta. La RSI solo cuenta cambios reales de memoria (`memory_save`,
+  `memory_forget`, `memory_feedback`), no búsquedas ni listados.
+- **Arrastre de contexto**: la RSI busca antes de guardar, sustituye con `replaces`, poda con
+  `memory_forget` y ajusta pesos con `memory_feedback`; un recuerdo marcado como inútil cinco
+  veces sale del ranking (sigue archivado y se puede recuperar). La sesión y los ciclos
+  tienen topes de tamaño e historial.
+- **Deriva de objetivo y bucles**: `pursue` aplica presupuesto de ciclos por hora y total,
+  pausa tras tres respuestas idénticas, y el bucle del agente corta llamadas repetidas
+  (`bucle detectado`).
+
+Lo que **no** hace y por qué: no reescribe su propio código, sus prompts ni sus pesos, no
+cambia su evaluador ni se auto-entrena. La RSI completa (modificar arquitectura y pesos de
+forma autónoma) sigue siendo investigación y hoy depende de supervisión humana para definir
+el objetivo y la rúbrica. Las mejoras son datos, no código, y se revisan.
 
 ### Subagentes en varios niveles
 - `delegate` (uno) y `delegate_many` (varios en paralelo, con `thread::scope`).
@@ -242,7 +271,7 @@ Flujo de coordinación de ejemplo incluido en `.agent/agents/`:
 
 | Fichero | Quién lo usa | Qué SÍ hace | Qué NO hace |
 |---|---|---|---|
-| `.agent/agents/orchestrator.md` | coordinador | Lee el objetivo, divide tareas, escribe `.agent/handoff/task.md` y lee `.agent/handoff/report.md`. | No edita código. |
+| `.agent/agents/orchestrator.md` | coordinador | Lee el objetivo, divide tareas, escribe `.agent/handoff/task.md`, lee `.agent/handoff/report.md` y `.agent/handoff/review.md`, y vuelve a delegar en el mismo subagente lo que esté incompleto hasta que quede completo y aprobado. | No edita código. |
 | `.agent/agents/implementer.md` | implementador (`.agent/wt-implementer`) | Lee `.agent/handoff/task.md`, edita código solo en su worktree y guarda resumen + diff en `.agent/handoff/report.md`. | No toca `main` ni hace merge. |
 | `.agent/agents/reviewer.md` | revisor (`.agent/wt-reviewer`) | Ejecuta `git diff main...feat/implementer`, busca bugs/regresiones y escribe `APROBADO` o fallos en `.agent/handoff/review.md`. | No edita código de producción. |
 
@@ -256,6 +285,10 @@ git worktree add .agent/wt-reviewer -b feat/reviewer
 
 Después pide el flujo al agente raíz: delega en `orchestrator` (o directamente en
 `implementer` y `reviewer`).
+
+Cada delegador verifica el resultado de sus subagentes antes de darlo por bueno: si
+una tarea queda incompleta o falla, la vuelve a delegar en el mismo subagente con
+la lista concreta de lo que falta, y repite hasta que esté completa y comprobada.
 
 ### Señales de coordinación
 
@@ -273,6 +306,25 @@ subagentes tienen además:
 En la TUI (`--tui`), la columna derecha muestra el grupo «Tareas» con el último
 estado de cada tarea delegada (`pendiente`, `en_curso`, `terminada`, `fallida`).
 
+### Detección de bucles en agentes
+
+Si un agente o subagente repite la misma llamada con los mismos argumentos (tres veces
+seguidas, o tres veces con el mismo resultado dentro de la ventana reciente), se corta el
+turno con el error «bucle detectado … la tarea queda sin completar». En un subagente la
+señal de la tarea pasa a `fallida` con ese aviso, y el coordinador la ve y puede relanzarla
+con una variante (otro enfoque, más contexto o dividida). `signal_wait` está exento porque
+repetirlo es un sondeo legítimo.
+
+### Memoria de sesión del coordinador
+
+El coordinador recibe en cada turno, dentro del prompt de sistema, las peticiones
+del usuario de la sesión y el encargo y la respuesta de cada tarea delegada
+(incluidos los reintentos y fallos). Así sigue recordándolas aunque se recorte el
+historial de mensajes. Los subagentes reciben la petición del usuario en su
+prompt. `/new` limpia el historial, las señales y esta memoria. El historial se
+recorta por presupuesto de 120 000 caracteres (la ventana configurada es de
+121k tokens).
+
 ### Objetivo persistente y ejecución prolongada (`/goal`, `--goal`, `--daemon`)
 - El objetivo raíz y el historial de ciclos se guardan en `.agent/goal.json`; repetir el
   mismo `--goal` reanuda el estado, no lo reinicia. Un objetivo activo impide sustituirlo
@@ -282,14 +334,14 @@ estado de cada tarea delegada (`pendiente`, `en_curso`, `terminada`, `fallida`).
   también reanuda un objetivo activo al reiniciarse. Los resultados se anexan a
   `.agent/runs/goal.log`.
 - `--daemon-once` ejecuta un lote y sale; `--daemon` mantiene el proceso vivo.
-- Supervisor de usuario systemd disponible en `contrib/systemd/local-agent-goal.service`.
+- Supervisor de usuario systemd disponible en `contrib/systemd/agent-goal.service`.
   Ajusta la ruta del binario y workspace; después instala con:
-  `mkdir -p ~/.config/systemd/user && cp contrib/systemd/local-agent-goal.service ~/.config/systemd/user/`
-  `systemctl --user daemon-reload && systemctl --user enable --now local-agent-goal.service`.
+  `mkdir -p ~/.config/systemd/user && cp contrib/systemd/agent-goal.service ~/.config/systemd/user/`
+  `systemctl --user daemon-reload && systemctl --user enable --now agent-goal.service`.
   Para mantenerlo activo tras cerrar sesión y arrancarlo al iniciar el equipo:
   `loginctl enable-linger "$USER"` (puede requerir autorización del sistema).
-  Consulta el estado con `systemctl --user status local-agent-goal.service` y logs con
-  `journalctl --user -u local-agent-goal.service -f`.
+  Consulta el estado con `systemctl --user status agent-goal.service` y logs con
+  `journalctl --user -u agent-goal.service -f`.
 - El daemon adquiere un bloqueo exclusivo del workspace (`.agent/daemon.lock`) mediante `flock`; una segunda instancia falla sin tocar el objetivo. El kernel libera el bloqueo al morir el proceso, por lo que no quedan locks obsoletos tras un crash.
 - Los resúmenes de los últimos 500 ciclos se conservan para continuidad; el contador total
   es acumulativo. Se archivan hasta 100 objetivos completados.
@@ -302,7 +354,7 @@ estado de cada tarea delegada (`pendiente`, `en_curso`, `terminada`, `fallida`).
   permitida (cargo test/clippy/check/fmt, git diff --check, pytest, npm test, go test y make test).
   Una tarea no queda verificada por una declaración textual; los checks deben terminar con exit 0.
   Cambiar el título, las dependencias o los checks invalida la verificación anterior.
-- `goal_done` no permite cerrar el objetivo mientras haya tareas pendientes, en curso o no verificadas.
+- `goal_done` no permite cerrar el objetivo mientras haya tareas pendientes, en curso o no verificadas, y exige al menos una tarea verificada con `goal_verify`.
 - Cada ciclo recibe el plan y el diario de fallos para reanudar el trabajo tras una interrupción.
 - El governor pausa el objetivo tras tres resultados consecutivos idénticos (incluidos errores
   del proveedor), registra el motivo y evita quemar ciclos sin progreso. Para reanudar, vuelve

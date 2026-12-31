@@ -86,10 +86,7 @@ fn play(url: &str, output: &mut Option<(OutputStream, OutputStreamHandle)>) -> R
     if output.is_none() {
         *output = Some(OutputStream::try_default().context("no hay salida de audio")?);
     }
-    let handle = &output
-        .as_ref()
-        .context("no hay salida de audio")?
-        .1;
+    let handle = &output.as_ref().context("no hay salida de audio")?.1;
     let sink = Sink::try_new(handle).context("no se pudo abrir la salida de audio")?;
     let source = Decoder::new(Cursor::new(bytes))
         .context("formato de audio no reconocido (mp3, ogg, flac, wav)")?;

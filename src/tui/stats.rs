@@ -156,7 +156,9 @@ impl Stats {
         let mut rows = vec![
             (
                 "Proyecto".to_string(),
-                self.project.clone().unwrap_or_else(|| "(ninguno)".to_string()),
+                self.project
+                    .clone()
+                    .unwrap_or_else(|| "(ninguno)".to_string()),
             ),
             ("Tokens".to_string(), human_tokens(self.session.tokens)),
             ("Tiempo".to_string(), human_time(self.session.secs)),
@@ -184,7 +186,8 @@ impl Stats {
                 .with_context(|| format!("no se pudo crear {}", dir.display()))?;
         }
         let text = serde_json::to_string_pretty(&self.projects)?;
-        std::fs::write(path, text).with_context(|| format!("no se pudo escribir {}", path.display()))
+        std::fs::write(path, text)
+            .with_context(|| format!("no se pudo escribir {}", path.display()))
     }
 
     /// Igual que [`Stats::save`], pero un fallo de disco no corta el TUI.
@@ -193,7 +196,9 @@ impl Stats {
     }
 
     fn current(&self) -> Option<&Tally> {
-        self.project.as_ref().and_then(|name| self.projects.get(name))
+        self.project
+            .as_ref()
+            .and_then(|name| self.projects.get(name))
     }
 
     fn current_mut(&mut self) -> Option<&mut Tally> {
@@ -262,7 +267,10 @@ mod tests {
     fn el_proyecto_acumula_y_se_guarda() {
         let ws = crate::workspace_for_tests("tui-stats");
         let mut stats = Stats::open(ws.root());
-        assert_eq!(stats.select("obra"), "proyecto: obra · acumulado 0s · 0,00 €");
+        assert_eq!(
+            stats.select("obra"),
+            "proyecto: obra · acumulado 0s · 0,00 €"
+        );
         stats.add_text("12345678");
         stats.save().expect("guarda los totales");
 

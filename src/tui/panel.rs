@@ -60,9 +60,7 @@ impl Snapshot {
         }
         let items = latest
             .into_iter()
-            .map(|(task, signal)| {
-                format!("{task} · {}: {}", signal.to, signal.state.as_str())
-            })
+            .map(|(task, signal)| format!("{task} · {}: {}", signal.to, signal.state.as_str()))
             .collect();
         self.groups.retain(|(title, _)| title != "Tareas");
         self.groups.push(("Tareas".to_string(), items));
@@ -128,17 +126,28 @@ mod tests {
     #[test]
     fn set_signals_muestra_el_ultimo_estado_por_tarea() {
         let mut snapshot = Snapshot::default();
-        let make = |task: &str, to: &str, state: crate::signals::SignalState, message: &str| Signal {
-            seq: 0,
-            task: task.to_string(),
-            from: "coordinador".to_string(),
-            to: to.to_string(),
-            state,
-            message: message.to_string(),
-        };
+        let make =
+            |task: &str, to: &str, state: crate::signals::SignalState, message: &str| Signal {
+                seq: 0,
+                task: task.to_string(),
+                from: "coordinador".to_string(),
+                to: to.to_string(),
+                state,
+                message: message.to_string(),
+            };
         let list = vec![
-            make("t1", "implementer", crate::signals::SignalState::Pending, "tarea"),
-            make("t1", "implementer", crate::signals::SignalState::Running, "empieza"),
+            make(
+                "t1",
+                "implementer",
+                crate::signals::SignalState::Pending,
+                "tarea",
+            ),
+            make(
+                "t1",
+                "implementer",
+                crate::signals::SignalState::Running,
+                "empieza",
+            ),
             make("t2", "reviewer", crate::signals::SignalState::Done, "ok"),
         ];
         snapshot.set_signals(&list);

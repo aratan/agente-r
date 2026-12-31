@@ -35,10 +35,7 @@ pub fn chat_rows(entries: &[Entry], width: usize) -> Vec<Row> {
             } else {
                 format!("{indent}{line}")
             };
-            rows.push(Row {
-                text,
-                style: style.clone(),
-            });
+            rows.push(Row { text, style });
         }
     }
     rows

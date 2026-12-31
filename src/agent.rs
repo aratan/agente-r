@@ -6,28 +6,36 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 
 use crate::goals::{self, GoalState};
+use crate::loop_guard::LoopGuard;
 use crate::memory::{self, Memory};
 use crate::provider::{Embedder, LlmProvider, Msg};
 use crate::rules;
+use crate::signals::Signals;
 use crate::tools::ToolRegistry;
 
-const HISTORY_LIMIT: usize = 24;
+/// Presupuesto de caracteres del historial (la ventana de 121k tokens da de
+/// sobra; así el coordinador conserva más turnos sin desbordar el contexto).
+const HISTORY_CHAR_BUDGET: usize = 120_000;
 
-/// RSI acotada: solo memoria, con evaluación y versiones reversibles.
+/// RSI acotada: memoria y contexto, con evaluación y versiones reversibles.
 const RSI_PROMPT: &str = "\
 Eres el módulo de auto-mejora de un agente local. Recibes la traza de una tarea ya terminada.
 
 Objetivo: convertir la experiencia en cambios PERSISTENTES y REUTILIZABLES, no en un resumen.
 
 Reglas:
-- Guarda como máximo 3 elementos, con memory_save.
+- Guarda como máximo 3 elementos nuevos, con memory_save.
+- Antes de guardar, busca con memory_search para no duplicar ni contradecir lo que ya existe.
 - kind=skill: procedimiento generalizable (cuándo usarlo + pasos concretos + trampa a evitar).
 - kind=lesson: corrección o aprendizaje (lo que falló, por qué, qué hacer en su lugar).
 - kind=fact: dato estable del proyecto (rutas, comandos, versiones).
 - Solo si el aprendizaje sirve para OTRA tarea futura. Si no, no llames a ninguna herramienta y responde 'nada'.
 - Si mejoras un recuerdo existente que viste en la traza, pásalo en `replaces` con su id (sube versión y archiva el viejo).
+- Si un recuerdo quedó obsoleto o erróneo, bórralo con memory_forget (queda archivado); no dejes basura que arrastre el contexto.
+- Si un recuerdo sirvió o estorbó en esta tarea, ajusta su peso con memory_feedback (useful=true/false).
+- Escribe recuerdos concisos y autocontenidos; nada de volcados largos ni detalles de un solo turno.
 - No inventes causas que la traza no demuestre.
-- La auto-mejora de código no está permitida aquí: solo memoria. Nada de cambios en herramientas o fuentes.";
+- La auto-mejora de código no está permitida aquí: solo memoria. Nada de cambios en herramientas, prompts ni fuentes.";
 
 pub struct AgentOptions {
     pub memory: Option<Arc<Mutex<Memory>>>,
@@ -38,6 +46,8 @@ pub struct AgentOptions {
     pub goal: Option<Arc<GoalState>>,
     /// Bloque de reglas del proyecto (`AGENTS.md` + `.agent/rules.md`).
     pub rules: Option<String>,
+    /// Memoria de sesión compartida: petición del usuario y tareas delegadas.
+    pub signals: Option<Arc<Signals>>,
     pub depth: usize,
     pub max_steps: usize,
 }
@@ -111,6 +121,11 @@ impl Agent {
 
     /// Un turno completo. Si hay meta activa, el cierre real lo decide `goal_done`.
     pub fn run(&mut self, input: &str) -> Result<String> {
+        if self.opts.depth == 0
+            && let Some(signals) = &self.opts.signals
+        {
+            signals.remember_user(input);
+        }
         let system = self.system_with_recall(input);
         let mut msgs: Vec<Msg> = Vec::with_capacity(self.history.len() + 2);
         msgs.push(Msg::System(system));
@@ -122,6 +137,7 @@ impl Agent {
         let mut answer: Option<String> = None;
         // Desde qué índice un `skill_read` aún no se ha mostrado al modelo.
         let mut fresh_from = 0usize;
+        let mut guard = LoopGuard::new();
 
         for step in 0..self.opts.max_steps {
             prune_skill_context(&mut msgs, fresh_from);
@@ -157,6 +173,9 @@ impl Agent {
             fresh_from = msgs.len();
 
             for call in &turn.calls {
+                if let Some(hit) = guard.before(call) {
+                    return Err(anyhow::anyhow!(hit.message()));
+                }
                 // Journal-before-effect: si el proceso cae tras la herramienta,
                 // el reinicio encontrará la operación como resultado desconocido.
                 let operation_id = match &self.opts.goal {
@@ -187,6 +206,9 @@ impl Agent {
                     }
                 };
                 eprintln!("     ↳ {}", memory::truncate(&out, 180));
+                if let Some(hit) = guard.after(call, &out) {
+                    return Err(anyhow::anyhow!(hit.message()));
+                }
                 msgs.push(Msg::Tool {
                     id: call.id.clone(),
                     name: call.name.clone(),
@@ -212,14 +234,12 @@ impl Agent {
 
         // Guarda el turno (sin el mensaje de sistema, que se reconstruye).
         let mut kept = msgs.split_off(1);
-        if kept.len() > HISTORY_LIMIT {
-            kept.drain(..kept.len() - HISTORY_LIMIT);
-        }
+        trim_history(&mut kept);
         self.history = kept;
         self.last_transcript = transcript(&msgs);
 
-        // RSI: solo en el agente raíz y solo tras usar herramientas.
-        if used_tools && self.opts.reflect && self.opts.depth == 0 {
+        // RSI acotada en todos los agentes (raíz y subagentes) tras usar herramientas.
+        if used_tools && self.opts.reflect {
             let trace = self.last_transcript.clone();
             if let Err(err) = self.reflect(&trace) {
                 eprintln!("aviso: la consolidación (RSI) falló: {err:#}");
@@ -352,10 +372,22 @@ impl Agent {
             .lock()
             .ok()
             .and_then(|mem| mem.recall(input, qvec.as_deref(), 5));
-        match block {
+        let mut out = match block {
             Some(context) => format!("{base}\n\n{context}"),
             None => base,
+        };
+        if let Some(signals) = &self.opts.signals {
+            let session = if self.opts.depth == 0 {
+                signals.session_block()
+            } else {
+                signals.user_block()
+            };
+            if !session.is_empty() {
+                out.push_str("\n\n");
+                out.push_str(&session);
+            }
         }
+        out
     }
 
     fn reflect(&mut self, trace: &str) -> Result<()> {
@@ -382,7 +414,13 @@ impl Agent {
                 let out = if call.name.starts_with("memory_") {
                     match tools.run(&call.name, &call.args) {
                         Ok(text) => {
-                            saved += 1;
+                            // Solo cuentan los cambios reales, no búsquedas o listados.
+                            if matches!(
+                                call.name.as_str(),
+                                "memory_save" | "memory_forget" | "memory_feedback"
+                            ) {
+                                saved += 1;
+                            }
                             text
                         }
                         Err(err) => format!("ERROR: {err:#}"),
@@ -402,9 +440,41 @@ impl Agent {
         if saved == 0 {
             eprintln!("  🧠 RSI · nada nuevo que consolidar");
         } else {
-            eprintln!("  🧠 RSI · {saved} recuerdo(s) consolidados");
+            eprintln!("  🧠 RSI · {saved} cambio(s) en memoria");
         }
         Ok(())
+    }
+}
+
+/// Recorta el historial más viejo manteniendo el presupuesto de caracteres y,
+/// a ser posible, empezando en un mensaje de usuario.
+fn trim_history(kept: &mut Vec<Msg>) {
+    let mut total: usize = kept.iter().map(msg_chars).sum();
+    while total > HISTORY_CHAR_BUDGET && kept.len() > 2 {
+        let mut cut = 1;
+        while cut < kept.len() && !matches!(kept[cut], Msg::User(_)) {
+            cut += 1;
+        }
+        if cut >= kept.len() {
+            cut = 1;
+        }
+        for msg in kept.drain(..cut) {
+            total -= msg_chars(&msg);
+        }
+    }
+}
+
+fn msg_chars(msg: &Msg) -> usize {
+    match msg {
+        Msg::System(text) | Msg::User(text) => text.chars().count(),
+        Msg::Assistant { text, calls } => {
+            text.chars().count()
+                + calls
+                    .iter()
+                    .map(|c| c.name.chars().count() + c.args.to_string().chars().count())
+                    .sum::<usize>()
+        }
+        Msg::Tool { content, .. } => content.chars().count(),
     }
 }
 
@@ -542,6 +612,7 @@ mod tests {
                 reflect_tools: None,
                 goal: None,
                 rules: None,
+                signals: None,
                 depth: 0,
                 max_steps: 4,
             },
@@ -567,6 +638,7 @@ mod tests {
                 reflect_tools: None,
                 goal: None,
                 rules: Some("### AGENTS.md\nlimite 300 lineas".into()),
+                signals: None,
                 depth: 0,
                 max_steps: 1,
             },
@@ -610,6 +682,44 @@ mod tests {
     }
 
     #[test]
+    fn un_bucle_de_herramientas_se_detiene_con_error() {
+        let mut reg = ToolRegistry::empty();
+        reg.add(Contador {
+            veces: Arc::new(Mutex::new(0)),
+        });
+        let llamada = || Turn {
+            text: String::new(),
+            calls: vec![ToolCall {
+                id: "c1".into(),
+                name: "contar".into(),
+                args: json!({}),
+            }],
+        };
+        let provider = Guionizado {
+            turnos: Mutex::new(vec![llamada(), llamada(), llamada(), llamada()]),
+        };
+        let mut agent = Agent::new(
+            Box::new(provider),
+            Arc::new(reg),
+            "sistema".into(),
+            AgentOptions {
+                memory: None,
+                embedder: None,
+                reflect: false,
+                reflect_tools: None,
+                goal: None,
+                rules: None,
+                signals: None,
+                depth: 1,
+                max_steps: 5,
+            },
+        );
+        let err = agent.run("repite").unwrap_err().to_string();
+        assert!(err.contains("bucle"), "{err}");
+        assert!(err.contains("sin completar"), "{err}");
+    }
+
+    #[test]
     fn meta_se_cumple_con_evidencia() {
         let estado = Arc::new(GoalState::new());
         let mut reg = ToolRegistry::empty();
@@ -627,6 +737,13 @@ mod tests {
                 json!({"type": "object", "properties": {}})
             }
             fn run(&self, _args: &Value) -> Result<String> {
+                use crate::goals::TaskStatus;
+                self.goal
+                    .upsert_task("t", "terminar", &[], &["cargo test".into()])?;
+                self.goal
+                    .set_task_status("t", TaskStatus::Completed, Some("hecho"))?;
+                self.goal
+                    .set_task_verification("t", true, "cargo test: ok")?;
                 Ok(self.goal.ack("comprobado con cargo test"))
             }
         }
@@ -655,6 +772,7 @@ mod tests {
                 reflect_tools: None,
                 goal: Some(estado.clone()),
                 rules: None,
+                signals: None,
                 depth: 0,
                 max_steps: 2,
             },

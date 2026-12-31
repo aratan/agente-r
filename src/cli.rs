@@ -5,20 +5,20 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 
 pub(crate) const USAGE: &str = "\
-local-agent · agente LLM local (Ollama / llama.cpp / PolyStrata) con RAG, web,
+agent · agente LLM local (Ollama / llama.cpp / PolyStrata) con RAG, web,
 memoria y subagentes
 
 USO
-  local-agent [opciones] [petición...]
-  local-agent -i [petición...]        resuelve la petición y sigue en el REPL
-  local-agent --goal \"objetivo\"        ejecuta un lote y persiste el progreso
-  local-agent --goal \"objetivo\" --daemon trabaja por lotes hasta completar
-  local-agent --daemon                 reanuda el objetivo activo y la agenda periódica
-  local-agent --telegram               atiende Telegram (TELEGRAM_BOT_TOKEN)
-  local-agent --voice                  conversación por micrófono y voz
-  local-agent --tui                    conversación interactiva en TUI (ratatui)
-  local-agent --info                   hardware, modelos y estado
-  local-agent --pull <modelo>          descarga un modelo (máx. 3 por proyecto)
+  agent [opciones] [petición...]
+  agent -i [petición...]        resuelve la petición y sigue en el REPL
+  agent --goal \"objetivo\"        ejecuta un lote y persiste el progreso
+  agent --goal \"objetivo\" --daemon trabaja por lotes hasta completar
+  agent --daemon                 reanuda el objetivo activo y la agenda periódica
+  agent --telegram               atiende Telegram (TELEGRAM_BOT_TOKEN)
+  agent --voice                  conversación por micrófono y voz
+  agent --tui                    conversación interactiva en TUI (ratatui)
+  agent --info                   hardware, modelos y estado
+  agent --pull <modelo>          descarga un modelo (máx. 3 por proyecto)
 
 OPCIONES
   -p, --provider <backend>           ollama, llamacpp o polystrata (sin esta opción
@@ -64,7 +64,9 @@ AGENTES PROPIOS
   shell, delegate + instrucciones). `agent_create` los crea, `agent_list` los
   lista y `delegate` los acepta por nombre. `delegate` emite señales de tarea
   (pendiente, en_curso, terminada, fallida); `signal_send`, `signal_list` y
-  `signal_wait` las usan a mano. El TUI las muestra en la columna derecha.
+  `signal_wait` las usan a mano. El TUI las muestra en la columna derecha. El
+  coordinador recibe cada turno la petición del usuario y las respuestas de los
+  subagentes de la sesión; `/new` limpia también esa memoria.
 
 SESIÓN
   El último `/provider` y `/model` se guardan en .agent/session.json y se

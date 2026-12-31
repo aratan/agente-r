@@ -233,11 +233,13 @@ impl Memory {
             return Vec::new();
         }
         let query_tokens = tokens(query);
+        // Los recuerdos marcados como inútiles varias veces salen del ranking
+        // hasta que feedback vuelva a subirlos (poda de contexto reversible).
         let docs: Vec<&Entry> = self
             .disk
             .entries
             .iter()
-            .filter(|e| kind.is_none_or(|k| e.kind == k))
+            .filter(|e| kind.is_none_or(|k| e.kind == k) && e.useful > -5)
             .collect();
         if docs.is_empty() {
             return Vec::new();
@@ -282,8 +284,13 @@ impl Memory {
             if score <= 0.0 {
                 continue;
             }
-            // La utilidad confirmada sube el ranking (memoria que se mejora sola).
-            let boost = 1.0 + (entry.useful.max(0) as f64 * 0.05).min(0.5);
+            // La utilidad confirmada sube el ranking y la marcada como inútil lo baja
+            // (evita arrastrar recuerdos que estorban en el contexto).
+            let boost = if entry.useful >= 0 {
+                1.0 + (entry.useful as f64 * 0.05).min(0.5)
+            } else {
+                (1.0 + entry.useful as f64 * 0.15).max(0.3)
+            };
             scored.push((score * boost, entry));
         }
 
@@ -547,6 +554,50 @@ mod tests {
         assert!(mem.forget(&id).unwrap());
         assert!(!mem.forget(&id).unwrap());
         assert_eq!(mem.len(), 0);
+    }
+
+    #[test]
+    fn el_feedback_negativo_baja_el_ranking() {
+        let (mut mem, _) = tmp_memory();
+        mem.remember(
+            "fact",
+            "usar ruta vieja para compilar",
+            vec![],
+            "x",
+            None,
+            vec![],
+        )
+        .unwrap();
+        mem.remember(
+            "fact",
+            "usar ruta nueva para compilar",
+            vec![],
+            "x",
+            None,
+            vec![],
+        )
+        .unwrap();
+        let vieja = mem
+            .list(None, 10)
+            .into_iter()
+            .find(|e| e.text.contains("vieja"))
+            .unwrap()
+            .id
+            .clone();
+        for _ in 0..3 {
+            mem.feedback(&vieja, false).unwrap();
+        }
+        let hits = mem.search("compilar", None, 2, None);
+        assert_eq!(hits.len(), 2);
+        assert!(hits[0].1.text.contains("nueva"), "{}", hits[0].1.text);
+        assert!(hits[1].0 < hits[0].0);
+        // Al llegar a -5 queda fuera del ranking (sigue archivado en disco).
+        for _ in 0..2 {
+            mem.feedback(&vieja, false).unwrap();
+        }
+        let hits = mem.search("compilar", None, 2, None);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].1.text.contains("nueva"));
     }
 
     #[test]

@@ -974,8 +974,9 @@ impl GoalState {
             .unwrap_or_default()
     }
 
-    /// Marca la meta cumplida. La evidencia textual se conserva, pero no se
-    /// considera verificación independiente: eso lo añadirá el Evaluator.
+    /// Marca la meta cumplida. Exige al menos una tarea completada y verificada
+    /// por checks deterministas (`goal_verify`); la evidencia textual se guarda
+    /// como resumen, no como sustituto de la verificación.
     pub fn ack(&self, evidence: &str) -> String {
         let evidence = evidence.trim();
         if evidence.is_empty() {
@@ -994,6 +995,9 @@ impl GoalState {
             if record.status == GoalStatus::Paused {
                 return "Rechazado: el objetivo está pausado por el governor; reanúdalo explícitamente antes de cerrarlo.".to_string();
             }
+            if record.tasks.is_empty() {
+                return "Rechazado: define al menos una tarea con checks ejecutables (goal_task) y verifica con goal_verify antes de cerrar; la evidencia textual no sustituye a los checks.".to_string();
+            }
             let unfinished = record
                 .tasks
                 .iter()
@@ -1002,7 +1006,7 @@ impl GoalState {
                 .collect::<Vec<_>>();
             if !unfinished.is_empty() {
                 return format!(
-                    "Rechazado: quedan tareas sin completar: {}",
+                    "Rechazado: quedan tareas sin completar o sin verificar: {}",
                     unfinished.join(", ")
                 );
             }
@@ -1337,6 +1341,21 @@ mod tests {
         assert_eq!(reopened.attempts(), 1);
         assert_eq!(reopened.active().unwrap().goal, "dejar CI en verde");
         assert!(reopened.start("otro objetivo").is_err());
+        assert!(reopened.ack("texto sin checks").starts_with("Rechazado"));
+        reopened
+            .upsert_task(
+                "tests",
+                "dejar los tests en verde",
+                &[],
+                &["cargo test".into()],
+            )
+            .unwrap();
+        reopened
+            .set_task_status("tests", TaskStatus::Completed, Some("cargo test: 38/38"))
+            .unwrap();
+        reopened
+            .set_task_verification("tests", true, "cargo test: ok")
+            .unwrap();
         assert!(
             reopened
                 .ack("cargo test: 38/38; CI verde")
@@ -1409,6 +1428,12 @@ mod tests {
         goal.start("objetivo A").unwrap();
         assert_eq!(goal.attempts(), 1);
         assert!(goal.start("objetivo B").is_err());
+        goal.upsert_task("t", "terminar A", &[], &["cargo test".into()])
+            .unwrap();
+        goal.set_task_status("t", TaskStatus::Completed, Some("ok"))
+            .unwrap();
+        goal.set_task_verification("t", true, "cargo test: ok")
+            .unwrap();
         goal.ack("verificado").to_string();
         assert!(goal.start("objetivo B").is_ok());
         assert_eq!(goal.active().unwrap().goal, "objetivo B");
